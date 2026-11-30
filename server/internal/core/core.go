@@ -18,6 +18,7 @@ import (
 	"github.com/Netdoodle/homexdr/server/internal/detect"
 	"github.com/Netdoodle/homexdr/server/internal/enrich"
 	"github.com/Netdoodle/homexdr/server/internal/events"
+	"github.com/Netdoodle/homexdr/server/internal/firewalla"
 	"github.com/Netdoodle/homexdr/server/internal/intel"
 	"github.com/Netdoodle/homexdr/server/internal/notify"
 	"github.com/Netdoodle/homexdr/server/internal/pki"
@@ -64,6 +65,8 @@ type Core struct {
 	Behavior *behavior.Runner
 	// AdGuard reads AdGuard Home's query log (feature_network.go).
 	AdGuard *adguard.Poller
+	// Firewalla reads flows and alarms from Firewalla's MSP API (feature_network.go).
+	Firewalla *firewalla.Poller
 	// AV is the antivirus (feature_av.go).
 	AV *av.Service
 	// groups caches the host group tree (groups.go).

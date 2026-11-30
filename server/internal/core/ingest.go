@@ -30,6 +30,13 @@ func (c *Core) Ingest(ctx context.Context, host *store.Host, evs []*event.Event)
 	for _, e := range evs {
 		c.detect(ctx, e)
 	}
+	// Firewalla alarms become alerts, but only from a box the MSP poller filed them
+	// under: no syslog sender or agent can name such a host.
+	if strings.HasPrefix(host.SourceIP, firewallaHostPrefix) {
+		for _, e := range evs {
+			c.raiseFirewallaAlarm(ctx, e)
+		}
+	}
 	c.observeHealth(ctx, host, evs)
 	c.observeNetwork(ctx, host, evs)
 	c.observeAV(host, evs)

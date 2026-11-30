@@ -75,7 +75,8 @@ all become `event.module:firewall` with the same fields, so detections and the e
 work for every vendor. Any product that can send CEF or LEEF is also read: a line with
 addresses and an allow/deny verdict becomes a firewall event, anything else keeps its fields
 as `cef.<vendor>` or `leef.<vendor>`. Other formats are still stored as plain syslog lines
-that cannot be correlated.
+that cannot be correlated. Firewalla, which has no syslog export, is read from its MSP API
+(experimental: built from the API docs and tested against a fake server only).
 An admin can bind a sender to one parser under Settings → Integrations (for example to
 show pfSense instead of OPNsense, or to stop decoding a noisy device); a line that parser
 cannot read still goes through auto-detection.
@@ -331,6 +332,9 @@ agents at the MagicDNS name; the spool covers the gaps.
 
 ## Done
 
+- November 2026: **Firewalla** flows and alarms read from the MSP API, experimental and
+  untested on a real box; security, upload and open-port alarms raise alerts
+  ([network-visibility.md](network-visibility.md#firewalla-experimental)).
 - November 2026: a per-group **Vulnerability management** switch (inherited, On by default)
   that leaves a group's hosts out of the Vulnerabilities pages and counts while their software
   inventory is still collected ([vulnerabilities.md](vulnerabilities.md#leaving-hosts-out)).

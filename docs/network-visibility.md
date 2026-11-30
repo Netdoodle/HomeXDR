@@ -14,6 +14,9 @@ Four optional sources fill the gap. Each one is off until you turn it on.
 | **DHCP logs** | IP, MAC and hostname of each device | Device inventory: real names, new-device alerts with a MAC, rogue server context |
 | **NetFlow** | Every connection by its real LAN address, with bytes and packets | Beaconing, upload spike, unusual port, DNS bypass, internal scan |
 
+Firewalla boxes, which send no syslog, can be read from Firewalla's MSP API instead (experimental): see
+[Firewalla](#firewalla-experimental).
+
 Without them, the detectors run on what exists and the [behaviour page](behavior.md) says what is missing.
 
 > **These steps are unverified on the owner's firewall.** They come from the OPNsense 26.1 documentation
@@ -118,6 +121,42 @@ limits apply to them as usual.
 
 Other resolvers (Unbound on its own, dnsmasq, Blocky, CoreDNS) can send their query logs over syslog; Unbound
 is described above.
+
+## Firewalla (experimental)
+
+> **Experimental.** Built from Firewalla's [MSP API documentation](https://docs.firewalla.net)
+> and tested only against a fake server that replays the documented examples, never against a
+> real box. If the panel shows errors or the events look wrong, open an issue with a sanitised
+> example of what the API returned.
+
+Firewalla boxes do not export syslog. Their flows and alarms are only available from
+Firewalla's MSP cloud API, which needs a Firewalla MSP subscription (the trial includes the
+API). HomeXDR reads that API on a timer from **Settings → Network → Firewalla**:
+
+1. In MSP, create a personal access token. HomeXDR only reads boxes, flows and alarms.
+2. Enter your MSP address (`https://<your domain>.firewalla.net`) and the token, turn it on and
+   use **Test connection**. The address must be on firewalla.net over https, so the token is
+   never sent anywhere else, and a changed address needs the token again.
+
+What it stores:
+
+| From | Becomes | Dataset |
+|---|---|---|
+| Flows (`/v2/flows`) | Firewall events: `pass` or `block`, the device's address and MAC, the remote address and domain, bytes, category, country | `firewall.firewalla` |
+| Alarms (`/v2/alarms`) | Events with the alarm's type and message | `firewall.firewalla_alarm` |
+
+Alarms for security activity, abnormal upload, large upload and open port also raise HomeXDR
+alerts (rule ids `firewalla:1`, `firewalla:2`, `firewalla:16` and `firewalla:14`). Other alarm
+types, such as new device or VPN activity, are stored as events only. Each box appears as a
+network device named after the box.
+
+Only flows and alarms from after you turn it on are read; there is no history import. Each read
+asks for up to 10,000 new entries per stream; beyond that it keeps the newest and counts the
+miss under **Fell behind**. Flows or alarms can be turned off on their own. After an outage,
+reading resumes where it stopped, within that same 10,000-entry limit.
+
+Check it works: the panel shows **Reading** and the box names, and a search for
+`event.dataset:firewall.firewalla` returns rows whose `source.ip` is a device.
 
 ## DHCP logs
 

@@ -24,6 +24,9 @@ func (h *Handler) routesNetwork(viewer, analyst, admin string) {
 	h.route("PUT /api/settings/adguard", admin, h.putAdGuardSettings)
 	h.route("POST /api/settings/adguard/test", admin, h.testAdGuardSettings)
 	h.route("POST /api/settings/adguard/backfill", admin, h.backfillAdGuard)
+	h.route("GET /api/settings/firewalla", admin, h.getFirewallaSettings)
+	h.route("PUT /api/settings/firewalla", admin, h.putFirewallaSettings)
+	h.route("POST /api/settings/firewalla/test", admin, h.testFirewallaSettings)
 }
 
 // netflowStats is the NetFlow section of the integrations page.

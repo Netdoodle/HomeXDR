@@ -3,6 +3,7 @@
 import type { BehaviorSettingsUpdate, DetectorSettings, DetectorStatus, Device, DevicePatch, DeviceList, NetworkSettings } from '../api/network'
 import type { NetFlowStats, Role } from '../api/types'
 import { adguardRoutes } from './adguard'
+import { firewallaRoutes } from './firewalla'
 import { maintenanceRoutes } from './maintenance'
 import { inboundRoutes } from './inbound'
 import { antivirusRoutes } from './antivirus'
@@ -219,6 +220,7 @@ type Route = (method: string, path: string, handler: (c: Ctx) => unknown, opts?:
 /** Registers this feature's routes on the mock server. */
 export function networkRoutes(route: Route, fail: (status: number, message: string) => never) {
   adguardRoutes(route, fail)
+  firewallaRoutes(route, fail)
   maintenanceRoutes(route, fail)
   inboundRoutes(route)
   antivirusRoutes(route, fail)

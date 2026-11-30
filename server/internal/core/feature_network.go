@@ -12,6 +12,7 @@ import (
 	"github.com/Netdoodle/homexdr/server/internal/adguard"
 	"github.com/Netdoodle/homexdr/server/internal/behavior"
 	"github.com/Netdoodle/homexdr/server/internal/enrich"
+	"github.com/Netdoodle/homexdr/server/internal/firewalla"
 	"github.com/Netdoodle/homexdr/server/internal/store"
 	"github.com/Netdoodle/homexdr/shared/event"
 )
@@ -39,6 +40,56 @@ func (c *Core) initNetwork(ctx context.Context) {
 	if err := c.AdGuard.Load(ctx); err != nil {
 		c.Log.Error("load AdGuard Home settings", "err", err)
 	}
+	c.Firewalla = firewalla.New(c.State, c.Log, c.ingestFirewalla)
+	if err := c.Firewalla.Load(ctx); err != nil {
+		c.Log.Error("load Firewalla settings", "err", err)
+	}
+}
+
+// firewallaHostPrefix starts the source key of the hosts Firewalla boxes are filed under.
+const firewallaHostPrefix = "firewalla:"
+
+// raiseFirewallaAlarm turns a Firewalla alarm the poller marked as an alert (security
+// activity, abnormal or large upload, open port) into a HomeXDR alert.
+func (c *Core) raiseFirewallaAlarm(ctx context.Context, e *event.Event) {
+	if e.Event.Kind != event.KindAlert || e.Rule == nil || e.Event.Dataset != firewalla.DatasetAlarm {
+		return
+	}
+	sev := store.SevLow
+	switch {
+	case e.Event.Severity >= 73:
+		sev = store.SevHigh
+	case e.Event.Severity >= 47:
+		sev = store.SevMedium
+	}
+	c.recordAlert(ctx, store.AlertInput{
+		Rule: store.AlertRule{
+			ID: e.Rule.ID, Title: e.Rule.Name, Description: "Raised by the Firewalla box and read from the MSP API: " + e.Rule.Category,
+			Level: sev, Tags: []string{"firewalla", "network"},
+		},
+		Severity: sev,
+		Event:    e,
+	})
+}
+
+// ingestFirewalla stores flows and alarms read from Firewalla's MSP API as events of the
+// box they came from. A box is a network host keyed by its MSP id (it has no address
+// HomeXDR sees: the data comes from Firewalla's cloud).
+func (c *Core) ingestFirewalla(ctx context.Context, gid string, box *firewalla.Box, evs []*event.Event) error {
+	name := ""
+	if box != nil {
+		name = box.Name
+	}
+	host, err := c.State.EnsureNetworkHost(ctx, firewallaHostPrefix+gid, name, firewalla.Vendor)
+	if err != nil {
+		return err
+	}
+	for _, e := range evs {
+		if e.Observer != nil {
+			e.Observer.Hostname = host.Hostname
+		}
+	}
+	return c.Ingest(ctx, host, evs)
 }
 
 // ingestAdGuard stores lookups read from AdGuard Home as events of the host it runs on,
@@ -149,7 +200,7 @@ func (c *Core) homeDevice(eps ...*event.Endpoint) string {
 // runNetwork is the background loop of those features.
 func (c *Core) runNetwork(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		c.Behavior.Run(ctx)
@@ -157,6 +208,10 @@ func (c *Core) runNetwork(ctx context.Context) {
 	go func() {
 		defer wg.Done()
 		c.AdGuard.Run(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		c.Firewalla.Run(ctx)
 	}()
 	tick := time.NewTicker(inventoryInterval)
 	defer tick.Stop()

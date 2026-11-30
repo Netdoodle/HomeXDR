@@ -33,7 +33,8 @@ sample data. Nothing to install, and nothing you do there leaves your browser.
   events and alerts are kept, and the removed agent's certificate stops working. The
   **Applications** tab lists the software the agent reported ([docs/api.md](docs/api.md)).
 - **Network correlation.** Ingests OPNsense `filterlog` and Suricata EVE over syslog and
-  joins them to endpoint processes by Community ID.
+  joins them to endpoint processes by Community ID. Firewalla flows and alarms can be read
+  from its MSP API (experimental: [docs/network-visibility.md](docs/network-visibility.md#firewalla-experimental)).
 - **Network visibility.** Optional NetFlow/IPFIX, Unbound and DHCP intake name each device behind
   NAT. A device inventory alerts on new devices, and behaviour detectors look for beaconing, DNS
   tunnelling, upload spikes, scans and more, with no agent on the device.

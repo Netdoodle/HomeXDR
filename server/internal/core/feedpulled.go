@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Netdoodle/homexdr/server/internal/adguard"
+	"github.com/Netdoodle/homexdr/server/internal/firewalla"
 )
 
 // Pulled source states.
@@ -34,7 +35,27 @@ type PulledSource struct {
 // pulledSources lists the sources HomeXDR reads from. A source that is turned off is left out.
 func (c *Core) pulledSources() []PulledSource {
 	out := []PulledSource{}
-	if c == nil || c.AdGuard == nil {
+	if c == nil {
+		return out
+	}
+	if c.Firewalla != nil {
+		if v := c.Firewalla.View(); v.Enabled {
+			p := PulledSource{
+				ID: "firewalla_msp", Name: "Firewalla MSP flows and alarms", Address: v.URL, Dataset: firewalla.DatasetFlow,
+				LastPoll: v.Status.LastPoll, LastSuccess: v.Status.LastSuccess, IntervalSec: v.IntervalSec, SettingsPath: "/settings/network",
+			}
+			switch v.Status.State {
+			case "ok":
+				p.Status, p.Explanation = PulledOnline, "The last read of the MSP API worked."
+			case "error":
+				p.Status, p.Explanation = PulledOffline, "The last read failed: "+v.Status.LastError
+			default:
+				p.Status, p.Explanation = PulledWaiting, "Not read yet since the server started."
+			}
+			out = append(out, p)
+		}
+	}
+	if c.AdGuard == nil {
 		return out
 	}
 	v := c.AdGuard.View()
