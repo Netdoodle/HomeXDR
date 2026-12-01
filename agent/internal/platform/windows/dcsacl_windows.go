@@ -4,6 +4,7 @@ package windows
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -31,7 +32,7 @@ func readSACL(dn string) ([]saclACE, error) {
 		if err := windows.GetAce(acl, i, &ace); err != nil {
 			return nil, err
 		}
-		a := saclACE{Type: ace.Header.AceType, Flags: ace.Header.AceFlags}
+		a := saclACE{Type: ace.Header.AceType, Flags: ace.Header.AceFlags, Mask: uint32(ace.Mask)}
 		// Layout after the header and mask: for plain ACEs the SID starts right
 		// away; for object ACEs a flags DWORD and up to two GUIDs come first.
 		off := unsafe.Offsetof(ace.SidStart)
@@ -39,10 +40,12 @@ func readSACL(dn string) ([]saclACE, error) {
 			base := unsafe.Pointer(ace)
 			flags := *(*uint32)(unsafe.Add(base, off))
 			off += 4
-			if flags&1 != 0 {
+			if flags&1 != 0 { // ACE_OBJECT_TYPE_PRESENT
+				a.ObjType = guidString(unsafe.Add(base, off))
 				off += 16
 			}
-			if flags&2 != 0 {
+			if flags&2 != 0 { // ACE_INHERITED_OBJECT_TYPE_PRESENT
+				a.InhType = guidString(unsafe.Add(base, off))
 				off += 16
 			}
 		}
@@ -58,8 +61,14 @@ func readSACL(dn string) ([]saclACE, error) {
 	return out, nil
 }
 
+// guidString formats the GUID at p as lowercase text without braces.
+func guidString(p unsafe.Pointer) string {
+	g := *(*windows.GUID)(p)
+	return strings.ToLower(strings.Trim(g.String(), "{}"))
+}
+
 // queryDCSACLGaps checks the SACLs on the domain root, AdminSDHolder and the policies
-// container. On any read error it returns the error text and no gaps, so the console
+// container, and the domain root entry that makes computer objects audit RBCD changes. On any read error it returns the error text and no gaps, so the console
 // shows the check as unknown instead of reporting false gaps.
 func queryDCSACLGaps() ([]api.SACLGap, string) {
 	// The DC's own DNS domain, not NTDS "Root Domain" (the forest root), so a DC in a
@@ -85,6 +94,10 @@ func queryDCSACLGaps() ([]api.SACLGap, string) {
 			}
 			if g, bad := evaluateSACL(t, aces); bad {
 				gaps = append(gaps, g)
+			}
+			if t.DN == root && !saclAuditsRBCD(aces) {
+				d := delegationTarget(root)
+				gaps = append(gaps, api.SACLGap{Object: d.Object, DN: d.DN, Needed: d.Needed})
 			}
 		}
 		return nil
