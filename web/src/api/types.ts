@@ -69,10 +69,17 @@ export interface HostSensor {
   events: number;
 }
 
-/** An audit policy subcategory a domain controller needs turned on (HomeXDR only reports it). */
+/** A directory object whose SACL lacks the auditing HomeXDR's detections need (HomeXDR only reports it). */
+export interface SACLGap {
+  object: string;
+  dn: string;
+  needed: string;
+}
+
+/** An audit policy subcategory a domain controller or certificate authority needs turned on (HomeXDR only reports it). */
 export interface AuditGap {
   subcategory: string;
-  /** subcategory GUID, braces included */
+  /** subcategory GUID, braces included; empty for the CA audit filter gap */
   guid: string;
   /** "success" or "success and failure" */
   wanted: string;
@@ -109,12 +116,16 @@ export interface Host {
   boot_time?: string;
   cpus?: number;
   memory_bytes?: number;
-  /** server roles the agent detected; "domain_controller" on a Windows domain controller */
+  /** server roles the agent detected; "domain_controller", "certificate_authority" */
   roles?: string[];
-  /** domain controllers only: audit subcategories that still lack auditing */
+  /** domain controllers and certificate authorities only: audit subcategories that still lack auditing */
   dc_audit_gaps?: AuditGap[];
   /** domain controllers only: set when the agent could not read the audit policy */
   dc_audit_error?: string;
+  /** domain controllers only: directory objects whose SACL lacks the auditing the detections need */
+  dc_sacl_gaps?: SACLGap[];
+  /** domain controllers only: set when the agent could not read a SACL */
+  dc_sacl_error?: string;
   /** when the agent's client certificate expires (agents renew it automatically) */
   cert_expires?: string;
   /** set while the agent is decommissioned; cleared when it reconnects */

@@ -1,0 +1,31 @@
+title: Certificate Requested With A Subject Alternative Name In The Request Attributes
+id: b2a6e9c4-31d8-4f70-8e15-7d94c0a3f562
+status: experimental
+description: |
+  The certification authority logged a request (4886) or an issued certificate (4887) whose
+  request attributes hold "san:", a subject alternative name the requester supplied. When the
+  CA has the EDITF_ATTRIBUTESUBJECTALTNAME2 flag set the CA honours it, so any enrollee can get a
+  certificate in the name of another account such as a domain admin (ESC6). Compare Requester
+  with the name in the attributes. This is logged on the CA itself and needs Certification
+  Services auditing ("Issue and manage certificate requests" in the CA's audit filter).
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://posts.specterops.io/certified-pre-owned-d95910965cd2
+tags:
+  - attack.privilege-escalation
+  - attack.credential-access
+  - attack.t1649
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID:
+      - 4886
+      - 4887
+    Attributes|contains: 'san:'
+  condition: selection
+falsepositives:
+  - Web server or device enrolment that supplies the DNS name in the request on purpose, such as an automated enrolment script
+level: high

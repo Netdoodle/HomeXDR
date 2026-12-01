@@ -7,7 +7,11 @@ description: |
   result of NTLM relay or authentication coercion (PetitPotam, PrinterBug), where an attacker
   makes a server or domain controller authenticate to them and relays it. Check the source
   address: it should be that computer's own address. The agent cannot compare the account to
-  the source host, so this rule fires on every case and needs a look at the address.
+  the source host, so every case needs a look at the address.
+  The rule only fires on hosts that report the domain_controller or certificate_authority
+  role, the relay targets that matter: domain controllers, and AD CS web enrollment (ESC8).
+  Member servers (file, SQL, Exchange and so on) are not covered, so NTLM relay to them is
+  not detected by this rule.
 author: HomeXDR
 date: 2026-11-30
 references:
@@ -25,7 +29,11 @@ detection:
     AuthenticationPackageName: 'NTLM'
     TargetUserName|endswith: '$'
     source.ip|exists: true
-  condition: selection
+  roles:
+    host.roles:
+      - domain_controller
+      - certificate_authority
+  condition: selection and roles
 falsepositives:
   - Older servers or clients, and access by IP address or to a name with no SPN, which fall back to NTLM
   - Backup and clustering software that authenticates as the machine account

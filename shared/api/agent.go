@@ -88,12 +88,19 @@ type HostInfo struct {
 	Container   bool       `json:"container,omitempty"` // agent runs inside a container
 	// Roles lists server roles the agent detected; see the HostRole* constants.
 	Roles []string `json:"roles,omitempty"`
-	// DCAuditGaps lists the audit policy subcategories a domain controller still needs
-	// turned on. Only domain controllers report it; empty means no gaps (or not a DC).
+	// DCAuditGaps lists the audit policy subcategories (and, on a certificate authority,
+	// the CA audit filter) a domain controller or CA still needs turned on. Only those
+	// roles report it; empty means no gaps (or neither role).
 	DCAuditGaps []AuditGap `json:"dc_audit_gaps,omitempty"`
-	// DCAuditError is set when a domain controller could not read its audit policy,
-	// so an empty DCAuditGaps is not mistaken for "no gaps".
+	// DCAuditError is set when a domain controller or CA could not read its audit
+	// policy, so an empty DCAuditGaps is not mistaken for "no gaps".
 	DCAuditError string `json:"dc_audit_error,omitempty"`
+	// DCSACLGaps lists directory objects whose SACL lacks the auditing the 4662 and 5136
+	// detections need. Only domain controllers report it.
+	DCSACLGaps []SACLGap `json:"dc_sacl_gaps,omitempty"`
+	// DCSACLError is set when a domain controller could not read a SACL, so an empty
+	// DCSACLGaps is not mistaken for "no gaps".
+	DCSACLError string `json:"dc_sacl_error,omitempty"`
 }
 
 // Host roles reported in HostInfo.Roles.
@@ -101,7 +108,18 @@ const (
 	// HostRoleDomainController marks a Windows host running the Active Directory
 	// Domain Services service (NTDS).
 	HostRoleDomainController = "domain_controller"
+	// HostRoleCertificateAuthority marks a Windows host running Active Directory
+	// Certificate Services (the CertSvc service).
+	HostRoleCertificateAuthority = "certificate_authority"
 )
+
+// SACLGap is a directory object whose SACL has no success audit entry for Everyone or
+// Authenticated Users, so the events HomeXDR's detections rely on are never written.
+type SACLGap struct {
+	Object string `json:"object"` // "Domain root"
+	DN     string `json:"dn"`
+	Needed string `json:"needed"` // short description of the auditing to add
+}
 
 // AuditGap is one advanced audit policy subcategory that lacks auditing HomeXDR's
 // directory and Kerberos detections need. HomeXDR only reports it and never changes

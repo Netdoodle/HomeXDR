@@ -1,0 +1,30 @@
+title: Certification Authority Permissions Or Audit Filter Changed
+id: d41e7b08-5c92-4a63-b3f1-69e8a02c7d35
+status: experimental
+description: |
+  The security permissions of the certification authority were changed (event 4882) or its
+  audit filter was changed (event 4885). Anyone who gains the Manage CA right can issue and
+  approve certificates and set CA flags (ESC7), and turning the audit filter down hides what
+  happens on the CA afterwards. Check who made the change and read the new permissions or filter
+  on the CA. Logged on the CA; needs Certification Services auditing.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://posts.specterops.io/certified-pre-owned-d95910965cd2
+tags:
+  - attack.privilege-escalation
+  - attack.defense-evasion
+  - attack.t1649
+  - attack.t1562.002
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID:
+      - 4882
+      - 4885
+  condition: selection
+falsepositives:
+  - A PKI administrator delegating CA roles or adjusting the audit filter during setup or maintenance
+level: medium

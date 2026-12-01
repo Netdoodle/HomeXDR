@@ -68,6 +68,9 @@ type Host struct {
 	IP       []string `json:"ip,omitempty"`
 	MAC      []string `json:"mac,omitempty"`
 	Arch     string   `json:"architecture,omitempty"`
+	// Roles is set by the server at ingest from the host record (what the agent reported
+	// in its heartbeat, e.g. "domain_controller"). Agents do not send it.
+	Roles []string `json:"roles,omitempty"`
 }
 
 // OS describes an operating system.

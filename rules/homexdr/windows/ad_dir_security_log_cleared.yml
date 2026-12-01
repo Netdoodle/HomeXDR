@@ -6,9 +6,8 @@ description: |
   clear the logs to hide what they did, and on a domain controller that removes the record
   of every logon and directory change. The event names the account that cleared it
   (SubjectUserName). Check what happened on the host just before, and whether anyone
-  planned to clear the log. HomeXDR does not tell rules whether a host is a domain
-  controller, so this rule fires on any Windows host; the alert page shows the host's
-  roles.
+  planned to clear the log. The rule fires on any Windows host; the alert page shows the
+  host's roles.
 author: HomeXDR
 date: 2026-11-30
 references:

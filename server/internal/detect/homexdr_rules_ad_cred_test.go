@@ -39,7 +39,7 @@ func adEv(code string, at time.Duration, data map[string]any) *event.Event {
 	return &event.Event{
 		ID:        event.NewID(),
 		Timestamp: t0.Add(at),
-		Host:      event.Host{ID: "dc1", Name: "dc01", OS: &event.OS{Platform: "windows"}},
+		Host:      event.Host{ID: "dc1", Name: "dc01", OS: &event.OS{Platform: "windows"}, Roles: []string{"domain_controller"}},
 		Event: event.Meta{Kind: "event", Module: event.ModuleEventLog, Dataset: "windows.security",
 			Provider: "Microsoft-Windows-Security-Auditing", Code: code},
 		Data: data,
@@ -103,6 +103,11 @@ func TestADCredSingleEventRules(t *testing.T) {
 		ev.Source = &event.Endpoint{IP: "10.0.0.60", Port: 49000}
 		return ev
 	}
+	ntlmOn := func(roles []string) *event.Event {
+		ev := ntlm("FILE01$", "NTLM", "3")
+		ev.Host.Roles = roles
+		return ev
+	}
 	const repl = "{1131f6aa-9c07-11d1-f79f-00c04fc2dcd2}"
 	cases := []struct {
 		name string
@@ -121,6 +126,10 @@ func TestADCredSingleEventRules(t *testing.T) {
 		{"dc replication", dcsync("DC02$", repl), ""},
 		{"4662 without replication right", dcsync("alice", ""), ""},
 		{"ntlm machine account network", ntlm("FILE01$", "NTLM", "3"), adNTLMID},
+		{"ntlm machine account on certificate authority", ntlmOn([]string{"certificate_authority"}), adNTLMID},
+		{"ntlm machine account on dc and ca", ntlmOn([]string{"certificate_authority", "domain_controller"}), adNTLMID},
+		{"ntlm machine account on workstation", ntlmOn(nil), ""},
+		{"ntlm machine account on other role", ntlmOn([]string{"file_server"}), ""},
 		{"kerberos machine account", ntlm("FILE01$", "Kerberos", "3"), ""},
 		{"ntlm user", ntlm("alice", "NTLM", "3"), ""},
 		{"ntlm machine account interactive", ntlm("FILE01$", "NTLM", "5"), ""},

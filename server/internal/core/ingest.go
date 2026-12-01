@@ -68,6 +68,9 @@ func (c *Core) normalize(e *event.Event, h *store.Host, now time.Time) {
 	if e.Host.Arch == "" {
 		e.Host.Arch = h.Arch
 	}
+	// Roles come only from the host record, never from the event, so an agent cannot
+	// claim a role (and the rules scoped to it) through event data.
+	e.Host.Roles = append([]string(nil), h.Roles...)
 	e.Event.Ingested = &now
 	if e.Event.Kind == "" {
 		e.Event.Kind = event.KindEvent

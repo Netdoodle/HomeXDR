@@ -15,7 +15,7 @@ Unraid hosts, SSH, DNS lookups from a resolver's query log, OPNsense (audit and 
 the agents' decoy files, Active Directory domain controllers ([AD guide](../docs/active-directory.md#homexdrs-ad-rules)), and attempts to switch HomeXDR's own monitoring off. They load with the server and are tested
 in `server/internal/detect/homexdr_rules_test.go`, `homexdr_rules2_test.go`, `homexdr_rules3_test.go`,
 `homexdr_rules_macos_test.go`, `homexdr_rules_defender_test.go`, `homexdr_rules_decoy_test.go`,
-`homexdr_rules_ad_cred_test.go`, `homexdr_rules_ad_dir_test.go`
+`homexdr_rules_ad_cred_test.go`, `homexdr_rules_ad_dir_test.go`, `homexdr_rules_ad_ca_test.go`
 and (the correlation rules) `correlation_test.go`.
 They are also published at [Netdoodle/HomeXDR-SIGMA-rules](https://github.com/Netdoodle/HomeXDR-SIGMA-rules).
 
@@ -92,7 +92,7 @@ to the destination's Applications.
 | Directory Replication Requested By A Non-Computer Account | high | a replication right used in event 4662 by an account that is not a computer account: DCSync |
 | One Address Failed Authentication For Many Different Users | medium | one address failing logons (4625) or Kerberos pre-auth (4771) for 10 or more different users within 10 minutes: password spraying |
 | Service Ticket For krbtgt Encrypted With RC4 | medium | an RC4 service ticket for krbtgt, a weak golden ticket indicator |
-| Computer Account Logged On Over The Network With NTLM | medium | a computer account logging on over the network with NTLM: possible relay or coercion |
+| Computer Account Logged On Over The Network With NTLM | medium | a computer account logging on over the network with NTLM to a host with the domain_controller or certificate_authority role: possible relay or coercion |
 | Member Added To A Privileged Active Directory Group | high | 4728/4732/4756 adding to Domain, Enterprise or Schema Admins, Administrators, Account, Backup, Server or Print Operators, DnsAdmins, Group Policy Creator Owners or Key Admins (by SID), or removal from Protected Users |
 | AdminSDHolder Object Modified | high | a directory change (5136) to `CN=AdminSDHolder,CN=System` |
 | Computer Account Created By A User Account | medium | a computer account (4741) created by a user rather than a machine account: machine account quota abuse, or an admin joining a device |
@@ -104,6 +104,9 @@ to the destination's Applications.
 | Delegation Targets Set On An Account | medium | 4738/4742 with AllowedToDelegateTo, or a 5136 adding `msDS-AllowedToDelegateTo` |
 | Certificate Template Allows The Enrollee To Supply The Subject | high | a 5136 setting ENROLLEE_SUPPLIES_SUBJECT in a template's `msPKI-Certificate-Name-Flag` (ESC1) |
 | Windows Event Log Cleared | high | Security log cleared (1102) or System log cleared (104) on any Windows host |
+| Permissions Changed On The Domain Root Object | high | a 4662 asking for WRITE_DAC on the domainDNS object by a non-computer account |
+| Certificate Requested With A Subject Alternative Name In The Request Attributes | high | 4886/4887 on the CA with `san:` in the request attributes (ESC6) |
+| Certification Authority Permissions Or Audit Filter Changed | medium | 4882 or 4885 on the CA (ESC7, hiding CA activity) |
 
 The correlation rules count events of a base rule in the same file. **Failed Login From
 An Address**, **Outbound Connection By A Process** and **Failed Domain Authentication From An

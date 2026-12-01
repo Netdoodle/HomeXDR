@@ -7,7 +7,12 @@ rules for AD, along with HomeXDR's own AD rules.
 ## What the agent collects on a domain controller
 
 The agent tags a host as a domain controller (`roles: ["domain_controller"]`, shown as a
-**Domain controller** badge on the host page). On every Windows host the Windows Event Log
+**Domain controller** badge on the host page), and a host running Active Directory Certificate
+Services as a certificate authority (`certificate_authority`). The server copies the host's
+roles onto every event it receives from that host as `host.roles`, so a rule can be limited
+to domain controllers with `host.roles: domain_controller`. Roles come only from the host
+record, never from the event, and reach events after the host's first heartbeat with the new
+agent. On every Windows host the Windows Event Log
 sensor reads the Security log and keeps each event's EventData verbatim under `data.<Name>`,
 with the names Windows gives them (`TargetUserName`, `ServiceName`, `TicketEncryptionType`,
 `Properties`, `ObjectDN`, `AttributeLDAPDisplayName`, ...). It leaves out only a few noisy or
@@ -34,18 +39,28 @@ The field names for 4662, 4720, 4738, 4741, 4742, 4728, 4729, 4732, 4733, 4756, 
 
 Windows only writes these events when the matching audit subcategory is on, and a default DC
 leaves several off. The agent reads the audit policy (it never changes it) and reports the
-subcategories that lack auditing. The host page shows them under **Domain controller
-auditing**, each with the `auditpol` command that turns it on; run it in an elevated prompt on
+subcategories that lack auditing. The host page shows them under **Audit policy gaps**, each
+with the `auditpol` command that turns it on; run it in an elevated prompt on
 the DC. The subcategories HomeXDR asks for are Credential Validation, Kerberos Authentication
 Service, Kerberos Service Ticket Operations, Computer Account Management, Security Group
 Management, User Account Management, Directory Service Access, Directory Service Changes,
-Logon and Sensitive Privilege Use.
+Logon, Sensitive Privilege Use, DPAPI Activity (4692), Authentication Policy Change (4706),
+Authorization Policy Change (4704), Registry (4657) and Detailed File Share (5145). Detailed
+File Share is noisy on a busy file server; some sites leave it off and accept that the rules
+reading 5145 stay quiet.
 
-Two things the check does not cover. Directory Service Access (4662) and Directory Service
-Changes (5136) log only for objects with a system access control list (SACL) that asks for
-it, and the default policy leaves out user objects, so the subcategory being on is not enough
-for the rules that read those events. And some public rules read events from subcategories
-outside the list above (the table below names them).
+On a certificate authority the check asks for Certification Services (4882 to 4899) and for
+the CA's own audit filter, which must be 127 (all events) as well:
+`certutil -setreg CA\AuditFilter 127`, then restart the Certificate Services service.
+
+Directory Service Access (4662) and Directory Service Changes (5136) log only for objects
+whose system access control list (SACL) asks for it, so the subcategory being on is not
+enough. On a DC the agent also reads the SACLs of the domain root, `CN=AdminSDHolder` and the
+Group Policy container (`CN=Policies,CN=System`) and lists any that have no success audit
+entry for Everyone or Authenticated Users. The check is coarse: it confirms an audit entry
+exists, not that it covers the exact rights a rule needs. The default policy does not audit
+user objects, so rules that watch changes to users (shadow credentials, for example) need a
+SACL you add yourself.
 
 ## Public Sigma AD rules
 
@@ -107,7 +122,8 @@ an event built from its own intended match, and stay quiet on near misses. The r
 
 One rule is worth knowing about: `AD Object WriteDAC Access` compares the 4662 `ObjectType`
 exactly with the bare GUID, but a real DC logs it as `%{guid}`, so on real events it does not
-fire (the engine behaves correctly; the upstream rule is the limit).
+fire (the engine behaves correctly; the upstream rule is the limit). HomeXDR's own
+`Permissions Changed On The Domain Root Object` rule covers the same case and matches both forms.
 
 All three classes are asserted by the test, so a change to the engine or a SigmaHQ update
 that moves a rule between them shows up as a failing test when the copies are refreshed.
@@ -160,16 +176,15 @@ that moves a rule between them shows up as a failing test when the copies are re
 | Potential KDS Root Key Access on Windows System | 4662 | Directory Service Access | unsupported: \|expand with a %Domain_Controller% placeholder |
 | Potential Zerologon (CVE-2020-1472) Exploitation | 4742 | Computer Account Management | unsupported: \|expand with a %DC-MACHINE-NAME% placeholder |
 
-Audit subcategories outside the set the DC audit check asks for: DPAPI Activity (4692),
-Authentication Policy Change (4706), Authorization Policy Change (4704), Registry (4657), Detailed
-File Share (5145), and Certification Services (4898 and 4899, logged on the certification
-authority rather than the DC). Turning these on is a decision for the DC's owner; HomeXDR does
-not change audit policy.
+The audit check asks for every subcategory these rules use: DPAPI Activity (4692),
+Authentication Policy Change (4706), Authorization Policy Change (4704), Registry (4657) and
+Detailed File Share (5145) on DCs, and Certification Services (4898, 4899) on certificate
+authorities. HomeXDR does not change audit policy.
 
 ## HomeXDR's AD rules
 
 HomeXDR ships its own AD rules in `rules/homexdr/windows/` (files `ad_cred_*.yml` and
-`ad_dir_*.yml`). They load with the server, need no import, and read the Security log of a
+`ad_dir_*.yml`, `ad_ca_*.yml`). They load with the server, need no import, and read the Security log of a
 domain controller running the agent. Each has a false-positive note and ATT&CK tags. All are
 `experimental`: they are tested against events shaped like the ones the agent sends, and the
 event field names were checked on a real DC, but not every rule has yet been fired by a real
@@ -185,7 +200,7 @@ attack (that is the test lab in roadmap Phase 3).
 | Directory Replication Requested By A Non-Computer Account | high | a replication right used (4662) by an account that is not a computer account: DCSync |
 | One Address Failed Authentication For Many Different Users | medium | one address failing logons (4625) or Kerberos pre-auth (4771) for 10 or more users within 10 minutes: password spraying |
 | Service Ticket For krbtgt Encrypted With RC4 | medium | an RC4 ticket for krbtgt, a weak golden ticket indicator |
-| Computer Account Logged On Over The Network With NTLM | medium | a computer account logging on over the network with NTLM: possible relay or coercion |
+| Computer Account Logged On Over The Network With NTLM | medium | a computer account logging on over the network with NTLM to a domain controller or certificate authority: possible relay or coercion |
 
 **Directory changes**
 
@@ -202,16 +217,25 @@ attack (that is the test lab in roadmap Phase 3).
 | Delegation Targets Set On An Account | medium | `msDS-AllowedToDelegateTo` set on an account |
 | Certificate Template Allows The Enrollee To Supply The Subject | high | a certificate template changed to let the requester name the subject (ESC1) |
 | Windows Event Log Cleared | high | the Security (1102) or System (104) log cleared, on any Windows host |
+| Permissions Changed On The Domain Root Object | high | WRITE_DAC (4662) on the domain root by an account that is not a computer account, a usual step before granting someone DCSync rights |
+
+**Certificate authority** (these read the CA's Security log, so the agent must run on the CA)
+
+| Rule | Level | Fires on |
+|---|---|---|
+| Certificate Requested With A Subject Alternative Name In The Request Attributes | high | a request (4886) or issued certificate (4887) whose attributes carry `SAN:`, which lets the requester name another user when the CA allows it (ESC6) |
+| Certification Authority Permissions Or Audit Filter Changed | medium | the CA's permissions (4882) or audit filter (4885) changed: a CA takeover step (ESC7), or turning off CA auditing |
 
 Known limits:
 
-- Rules cannot see the host's role yet, so the log-cleared and NTLM rules fire on any
-  Windows host, not only domain controllers.
+- The log-cleared rule fires on any Windows host on purpose. The NTLM rule fires only on
+  domain controllers and certificate authorities, so relay to a member server is not covered.
 - A golden ticket made with the AES key looks like a normal ticket in the DC's log. Only
   the RC4 case is flagged.
 - The NTLM rule cannot check that a computer account's address belongs to that computer,
   because Sigma cannot compare two fields. Check the address in the alert.
-- AD CS request events (4886, 4887) come from the certificate authority's log, which the
-  agent does not read yet, so certificate requests for another user are not detected. Only
-  template changes are.
-- Rules on 4662 and 5136 need a SACL on the objects, not only the audit subcategory.
+- A certificate requested for another user through a template that lets the enrollee supply
+  the subject (ESC1) puts the name in the request itself, not in the attributes, so the SAN
+  rule does not see it. The template change that enables it is flagged.
+- Rules on 4662 and 5136 need a SACL on the objects, not only the audit subcategory. The audit
+  check reports the three objects above when they lack one.

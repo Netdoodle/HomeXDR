@@ -176,7 +176,7 @@ ships on its own and has a "done when" line. Phase 3 uses the GOAD lab
 | Phase | What | Status |
 |---|---|---|
 | 1 | DC audit setup and event coverage | Done, verified on a real DC |
-| 2 | AD detection rule pack | Rules and tests in; lab check is Phase 3 |
+| 2 | AD detection rule pack | 21 rules and tests in; lab check is Phase 3 |
 | 3 | Test lab and walkthrough | Not started |
 | 4 | Directory sync (identity inventory) | Not started |
 | 5 | Identity view and attack paths | Not started |
@@ -227,10 +227,12 @@ ships on its own and has a "done when" line. Phase 3 uses the GOAD lab
   with a false-positive note and ATT&CK tags, tested on events shaped like the agent's. Of 45
   public SigmaHQ AD rules, 41 work on what the agent collects, one needs the LDAP client
   debug log (not collected) and three use `|expand` placeholders HomeXDR does not support;
-  the table is in [active-directory.md](active-directory.md#which-rules-work). Still open:
-  firing each rule in the lab (Phase 3), scoping the log-cleared and NTLM rules to domain
-  controllers (rules cannot see host roles yet), and AD CS request events (4886, 4887),
-  which need the CA's log.
+  the table is in [active-directory.md](active-directory.md#which-rules-work). Follow-up the same month: rules can
+  now see host roles (`host.roles`), the NTLM rule is limited to DCs and CAs, three more rules
+  (domain root WRITE_DAC, CA request with SAN, CA permissions or audit filter changed), and
+  the audit check covers more subcategories, certificate authorities and the SACLs on the
+  domain root, AdminSDHolder and the Group Policy container. Still open: firing each rule in
+  the lab (Phase 3), and golden tickets forged with the AES key.
 
 ### Phase 3: Test lab and walkthrough
 - A write-up for running GOAD with HomeXDR agents on its domain controllers and servers, in
@@ -344,7 +346,8 @@ agents at the MagicDNS name; the spool covers the gaps.
 - November 2026: **Active Directory rule pack** (AD Phase 2): 18 rules for Kerberoasting,
   AS-REP roasting, DCSync, password spraying, privileged group, delegation, GPO, SID history
   and certificate template changes, plus a tested SigmaHQ AD import path
-  ([active-directory.md](active-directory.md)).
+  ([active-directory.md](active-directory.md)). Then host roles for rules, three domain root
+  and CA rules, and an audit check that covers CAs and directory SACLs.
 - November 2026: **Firewalla** flows and alarms read from the MSP API, experimental and
   untested on a real box; security, upload and open-port alarms raise alerts
   ([network-visibility.md](network-visibility.md#firewalla-experimental)).

@@ -1,0 +1,36 @@
+title: Permissions Changed On The Domain Root Object
+id: 8f3c1d52-6a47-4b9e-9d0a-2c71e5b4a913
+status: experimental
+description: |
+  Someone asked for WRITE_DAC (0x40000) on the domain root object (event 4662, object class
+  domainDNS). Changing the permissions of the domain root is a common step before granting an
+  account the replication rights used for DCSync, or other rights over every object below it.
+  Check who made the change, from which host, and read the new ACL on the domain object.
+  Needs "Audit Directory Service Access" and a SACL on the domain root that audits WRITE_DAC.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1222/001/
+tags:
+  - attack.defense-evasion
+  - attack.persistence
+  - attack.t1222.001
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4662
+    ObjectServer: DS
+    AccessMask: '0x40000'
+  domain_class:
+    ObjectType|contains:
+      - '19195a5b-6da0-11d0-afd3-00c04fd930c9'
+      - 'domainDNS'
+  computer_account:
+    SubjectUserName|endswith: '$'
+  condition: selection and domain_class and not computer_account
+falsepositives:
+  - A domain administrator changing delegation or auditing on the domain root on purpose
+  - Directory sync or migration tooling being installed and granted its rights
+level: high

@@ -17,7 +17,7 @@ import { EmptyState, ErrorState, Loading, QueryView, Spinner } from '../componen
 import { TimeRangePicker } from '../components/TimeRangePicker'
 import { useToast } from '../components/Toast'
 import { canUpdateNow, certState, ruleLabel, shortVersion, UPDATE_STATE_LABEL } from '../lib/agents'
-import { auditpolFix, isDomainController } from '../lib/domainController'
+import { auditpolFix, hasAuditRole, isCertificateAuthority, isDomainController } from '../lib/domainController'
 import { formatBytes, formatNumber } from '../lib/format'
 import { useDocumentTitle, useUrlState } from '../lib/hooks'
 import { HOST_STATUS_LABEL } from '../lib/severity'
@@ -151,6 +151,7 @@ function Overview({ host: h }: { host: Host }) {
                 ['Kind', h.kind === 'network' ? 'Network device (syslog source)' : 'Endpoint agent'],
                 ['Operating system', <OsLabel key="os" os={h.os} />, [h.os.name, h.os.version].filter(Boolean).join(' ')],
                 ['Role', isDomainController(h) ? <DomainControllerBadge key="dc" host={h} /> : undefined, isDomainController(h) ? 'Domain controller' : undefined],
+                ['CA role', isCertificateAuthority(h) ? <span key="ca" className="badge" title="Runs Active Directory Certificate Services">Certificate authority</span> : undefined, isCertificateAuthority(h) ? 'Certificate authority' : undefined],
                 ['Kernel', h.os.kernel],
                 ['Architecture', h.arch],
                 ['IP addresses', h.ips.length ? <span className="mono">{h.ips.join(', ')}</span> : undefined, h.ips.join(', ')],
@@ -182,7 +183,7 @@ function Overview({ host: h }: { host: Host }) {
             />
           </div>
         </section>
-        {isDomainController(h) ? <DCAuditPanel host={h} /> : null}
+        {hasAuditRole(h) ? <DCAuditPanel host={h} /> : null}
         {h.kind === 'endpoint' ? (
           <section className="panel">
             <div className="panel-header">
@@ -547,11 +548,12 @@ function DecommissionButton({ host: h }: { host: Host }) {
 
 function DCAuditPanel({ host }: { host: Host }) {
   const gaps = host.dc_audit_gaps ?? []
+  const saclGaps = host.dc_sacl_gaps ?? []
   return (
     <section className="panel">
       <div className="panel-header">
-        <h2>Domain controller auditing</h2>
-        {gaps.length ? <span className="hint">{gaps.length} to turn on</span> : null}
+        <h2>Audit policy gaps</h2>
+        {gaps.length + saclGaps.length ? <span className="hint">{gaps.length + saclGaps.length} to fix</span> : null}
       </div>
       <div className="panel-body stack">
         {host.dc_audit_error ? (
@@ -559,32 +561,55 @@ function DCAuditPanel({ host }: { host: Host }) {
             The agent could not read the audit policy, so the gaps are unknown: <span className="mono small">{host.dc_audit_error}</span>
           </div>
         ) : gaps.length === 0 ? (
-          <div className="callout ok">All required DC auditing is on</div>
+          <div className="callout ok">All required auditing is on</div>
         ) : (
           <>
             <p className="small muted" style={{ margin: 0 }}>
-              These audit policy subcategories lack the auditing HomeXDR&apos;s directory and Kerberos detections need. Run the command
-              in an elevated prompt on the domain controller.
+              These audit settings lack the auditing HomeXDR&apos;s directory, Kerberos and certificate detections need. Run the command
+              in an elevated prompt on the server.
             </p>
             {gaps.map((g) => {
-              const fix = auditpolFix(g)
+              const fix = g.guid ? auditpolFix(g) : ''
               return (
-                <div key={g.guid} className="stack" style={{ gap: 4 }}>
+                <div key={g.guid || g.subcategory} className="stack" style={{ gap: 4 }}>
                   <div>
                     <strong>{g.subcategory}</strong>{' '}
                     <span className="small muted">
                       needs {g.wanted}, now {g.current}
                     </span>
                   </div>
-                  <div className="copy-cell">
-                    <CopyIcon text={fix} label="Command" />
-                    <code className="mono small">{fix}</code>
-                  </div>
+                  {fix ? (
+                    <div className="copy-cell">
+                      <CopyIcon text={fix} label="Command" />
+                      <code className="mono small">{fix}</code>
+                    </div>
+                  ) : null}
                 </div>
               )
             })}
           </>
         )}
+        {host.dc_sacl_error ? (
+          <div className="callout warn">
+            The agent could not read the directory object auditing (SACLs), so those gaps are unknown:{' '}
+            <span className="mono small">{host.dc_sacl_error}</span>
+          </div>
+        ) : saclGaps.length > 0 ? (
+          <>
+            <p className="small muted" style={{ margin: 0 }}>
+              These directory objects have no success audit entry for Everyone or Authenticated Users, so events 4662 and 5136 are not
+              written for them. Add the auditing in Active Directory Users and Computers (Advanced Features, Security, Advanced, Auditing).
+            </p>
+            {saclGaps.map((g) => (
+              <div key={g.dn} className="stack" style={{ gap: 4 }}>
+                <div>
+                  <strong>{g.object}</strong> <span className="small muted">{g.needed}</span>
+                </div>
+                <code className="mono small">{g.dn}</code>
+              </div>
+            ))}
+          </>
+        ) : null}
         <p className="xsmall muted" style={{ margin: 0 }}>
           The same settings can be applied by Group Policy under Computer Configuration, Policies, Windows Settings, Security Settings,
           Advanced Audit Policy Configuration. HomeXDR does not change audit policy.
