@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HomeXDR: EDR, XDR and SIEM for your homelab</title>
+<meta name="description" content="HomeXDR is an open-source EDR, XDR and SIEM you run on your own box. Try the live console on sample data.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;800&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <pre class="hero-log" aria-hidden="true">14:02:11 proc   WS-ALPHA  powershell.exe -enc JAB...  parent=winword.exe
+14:02:09 net    NAS01     tcp 192.168.1.20:445 -> 192.168.1.31:51422
+14:02:04 auth   NAS01     sshd accepted publickey for admin from 192.168.1.44
+14:01:58 fw     OPNsense  block in wan 203.0.113.50:443 -> 192.168.1.20
+14:01:52 fw     FortiGate action=deny 203.0.113.77:51200 -> 192.168.1.20:22
+14:01:50 cef    PaloAlto  THREAT spyware src=192.168.1.31 dst=198.51.100.9
+14:01:47 sigma  WS-ALPHA  rule=new_local_admin level=high
+14:01:41 dhcp   OPNsense  lease 192.168.1.77 assigned
+14:01:30 ebpf   NAS01     execve /usr/bin/curl http://203.0.113.50/x.sh
+14:01:22 fs     MAC-MINI  eslogger exec /bin/zsh
+14:01:08 dns    OPNsense  unbound query example.com A
+14:00:59 ids    OPNsense  suricata ET SCAN Nmap -sS from 203.0.113.9
+14:00:51 proc   WS-ALPHA  svchost.exe parent=services.exe
+14:00:33 auth   WS-ALPHA  logon type=3 user=svc-backup
+14:00:21 sigma  NAS01     rule=curl_pipe_shell level=medium</pre>
+  <div class="hero-fade" aria-hidden="true"></div>
+  <div class="wrap hero-inner">
+    <div class="topbar">
+      <div class="brand"><img src="logo.svg" width="34" height="34" alt="">HomeXDR</div>
+      <nav>
+        <a href="#demo">Demo</a>
+        <a href="#coverage">Coverage</a>
+        <a href="#sources">Log sources</a>
+        <a href="#changes">Changes</a>
+        <a href="#why">Why</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/Netdoodle/HomeXDR">GitHub</a>
+        <a href="https://hub.docker.com/r/netdoodle/homexdr">Docker Hub</a>
+      </nav>
+    </div>
+    <div class="hero-copy">
+      <div class="badge"><span></span>Open source · Apache-2.0 · v0.1.2 beta</div>
+      <h1>Someone should be watching your homelab.</h1>
+      <p>HomeXDR is an EDR, XDR and SIEM you run on your own box. It reads every host and your firewall, then tells you what matters.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://hub.docker.com/r/netdoodle/homexdr">Pull from Docker Hub</a>
+        <a class="btn ghost" href="https://github.com/Netdoodle/HomeXDR">Star on GitHub</a>
+        <a class="link" href="#demo">Try the demo ↓</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+<section id="demo" class="wrap section">
+  <div class="section-head">
+    <h2>Try the console</h2>
+    <span class="mono dim">Demo data. Nothing here touches a real machine.</span>
+  </div>
+
+  <div id="pane-live">
+    <div class="frame">
+      <div class="frame-bar">
+        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="url mono">netdoodle.github.io/HomeXDR</span>
+        <a class="popout mono" href="https://netdoodle.github.io/HomeXDR/" target="_blank" rel="noopener">Open in new tab ↗</a>
+      </div>
+      <iframe id="demo-frame" title="HomeXDR live demo" data-src="https://netdoodle.github.io/HomeXDR/" loading="lazy" referrerpolicy="no-referrer"></iframe>
+    </div>
+    <p class="note">Sample data, reset on reload. If the frame stays blank, <a href="https://netdoodle.github.io/HomeXDR/" target="_blank" rel="noopener">open the demo in its own tab</a>.</p>
+  </div>
+
+</section>
+
+<section id="coverage" class="wrap section">
+  <h2>What it watches</h2>
+  <div class="cards">
+    <div class="card"><span class="label">WINDOWS</span><h3>ETW and Event Log</h3><p>Process, logon and PowerShell events, plus Defender status.</p></div>
+    <div class="card"><span class="label">LINUX</span><h3>eBPF sensors</h3><p>Falls back to netlink and procfs where eBPF is not available.</p></div>
+    <div class="card"><span class="label">MACOS</span><h3>eslogger</h3><p>Exec and file events from Apple's own endpoint security feed.</p></div>
+    <div class="card"><span class="label">NETWORK</span><h3>Any firewall's logs</h3><p>Syslog from OPNsense, FortiGate, Palo Alto and more, plus NetFlow, DHCP and DNS, tie devices to events.</p></div>
+    <div class="card"><span class="label">VULNERABILITIES</span><h3>Vulnerability management</h3><p>Linux packages are matched against distro security advisories, with EPSS and CISA KEV, and each finding is scored by real risk. Windows, network-device scanning, Docker images and configuration checks are next.</p></div>
+    <div class="card"><span class="label">DETECTION</span><h3>Sigma and search</h3><p>Import rules from SigmaHQ and search with a piped query language.</p></div>
+    <div class="card"><span class="label">AI ANALYST</span><h3>Bring your own model</h3><p>Claude by default, or OpenAI, Gemini or a local model. HomeXDR is also an MCP server.</p></div>
+  </div>
+</section>
+
+<section id="sources" class="wrap section">
+  <div class="section-head">
+    <h2>Log sources</h2>
+    <span class="mono dim">Point syslog at port 514. HomeXDR works out who sent it.</span>
+  </div>
+  <p class="lead">Every firewall below becomes the same <code>event.module:firewall</code> event with the same fields, so detections and the exposure views work no matter which box sits at the edge.</p>
+  <div class="src-groups">
+    <div class="src-group">
+      <span class="label">PARSED SINCE V0.1</span>
+      <ul class="chips">
+        <li>OPNsense filterlog</li><li>pfSense filterlog</li><li>Suricata EVE</li><li>DHCP leases</li><li>DNS queries</li><li>sshd</li><li>NetFlow / IPFIX</li>
+      </ul>
+    </div>
+    <div class="src-group">
+      <span class="label">NEW IN V0.1.2 <em>community testing</em></span>
+      <ul class="chips">
+        <li>FortiGate</li><li>Palo Alto</li><li>Sophos</li><li>MikroTik</li><li>UniFi gateways</li><li>EdgeRouter</li>
+      </ul>
+      <p class="small dim">Built from each vendor's documented log format and not yet confirmed on real devices. If one works for you, say so on GitHub.</p>
+    </div>
+    <div class="src-group">
+      <span class="label">ANYTHING THAT SPEAKS CEF OR LEEF</span>
+      <p class="small">A line with addresses and an allow or deny verdict becomes a firewall event. Anything else keeps its fields as <code>cef.&lt;vendor&gt;</code> or <code>leef.&lt;vendor&gt;</code>.</p>
+    </div>
+  </div>
+  <div class="cards src-notes">
+    <div class="card"><span class="label">PICK THE PARSER</span><p>Under Settings → Integrations, bind a sender to one parser, or turn decoding off for a noisy device. Lines it cannot read still fall back to auto-detection.</p></div>
+    <div class="card"><span class="label">EVERYTHING ELSE</span><p>Unknown formats are still stored and searchable as plain syslog lines. Shippers such as Vector and Fluent Bit, and parsers written as YAML, are next on the <a href="https://github.com/Netdoodle/HomeXDR/blob/main/docs/roadmap.md">roadmap</a>.</p></div>
+  </div>
+</section>
+
+<section id="changes" class="wrap section">
+  <div class="section-head">
+    <h2>Recently shipped</h2>
+    <a class="mono dim" href="https://github.com/Netdoodle/HomeXDR/commits/main">All commits ↗</a>
+  </div>
+  <ul class="changes">
+    <!-- CHANGES:START -->
+    <li><span class="mono dim">See GitHub for the latest changes.</span></li>
+    <!-- CHANGES:END -->
+  </ul>
+</section>
+
+<section id="why" class="wrap section">
+  <div class="why">
+    <h2>Why this exists</h2>
+    <div class="why-copy">
+      <p>Commercial EDR is hard to license for a handful of machines. The open-source options are either stale or take more upkeep than the lab itself.</p>
+      <p>So HomeXDR keeps it simple: one compose file, signed automatic updates, and a SQLite lite mode for small setups.</p>
+    </div>
+  </div>
+</section>
+
+<section id="install" class="wrap section last">
+  <h2>Running in three commands</h2>
+  <p class="dim">Then open the console at http://your-server:8080.</p>
+  <div class="cmds" id="cmds"></div>
+  <div class="actions">
+    <a class="btn primary" href="https://hub.docker.com/r/netdoodle/homexdr">Docker Hub</a>
+    <a class="btn ghost" href="https://github.com/Netdoodle/HomeXDR">GitHub</a>
+  </div>
+  <footer class="foot mono dim"><span>HomeXDR · Apache-2.0 · v0.1.2 beta</span><span>Self-hosted. Your data stays on your hardware.</span></footer>
+</section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

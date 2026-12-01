@@ -1,0 +1,41 @@
+# Publishes the project site (site/) to Cloudflare Pages on every push to main and on
+# release tags, so the version badge and the "Recently shipped" list stay current.
+# Needs repo secrets CLOUDFLARE_API_TOKEN (Account > Cloudflare Pages > Edit) and
+# CLOUDFLARE_ACCOUNT_ID. Without them the deploy step is skipped, not failed.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # tags and history for the version and change list
+          ref: main
+      - name: Build the site
+        run: python3 site/build.py _site
+      - name: Deploy to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set; skipping the deploy."
+            exit 0
+          fi
+          npx --yes wrangler@4.168.0 pages deploy _site \
+            --project-name homexdr --branch main \
+            --commit-hash "$(git rev-parse HEAD)" --commit-message "$(git log -1 --format=%s)"
