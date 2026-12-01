@@ -2,8 +2,10 @@ title: Unconstrained Delegation Enabled On An Account
 id: a5d28259-7c92-4e59-ad87-c937b58ab091
 status: experimental
 description: |
-  The TRUSTED_FOR_DELEGATION flag (0x80000) was newly set in an account's UserAccountControl
-  (events 4738 and 4742). A server with unconstrained delegation stores the Kerberos ticket
+  The "Trusted For Delegation" flag was newly set on an account (events 4738 and 4742).
+  These events log OldUacValue and NewUacValue as SAM account flags, where the flag is 0x2000
+  (the LDAP userAccountControl value 0x80000 is not what the event shows); a real domain
+  controller logged 0x10 -> 0x2010 for this change. A server with unconstrained delegation stores the Kerberos ticket
   of everyone who authenticates to it, so an attacker who controls such a server can reuse
   the tickets, including a domain controller's with the printer bug. Check the account in
   TargetUserName and whether the change was planned. Domain controllers carry the flag by
@@ -25,9 +27,9 @@ detection:
     EventID:
       - 4738
       - 4742
-    NewUacValue|re: '^0[xX][0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{4}$'
+    NewUacValue|re: '^0[xX][0-9a-fA-F]*[2367abefABEF][0-9a-fA-F]{3}$'
   was_set:
-    OldUacValue|re: '^0[xX][0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{4}$'
+    OldUacValue|re: '^0[xX][0-9a-fA-F]*[2367abefABEF][0-9a-fA-F]{3}$'
   condition: selection and not was_set
 falsepositives:
   - Promoting a server to a domain controller

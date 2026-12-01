@@ -100,7 +100,7 @@ to the destination's Applications.
 | Resource-Based Constrained Delegation Configured On An Object | high | a 5136 writing `msDS-AllowedToActOnBehalfOfOtherIdentity` |
 | Group Policy Object Modified | low | a 5136 on a Group Policy container (every GPO edit by an admin also fires) |
 | SID History Added To An Account | high | 4765/4766, or a 4738 that sets SidHistory |
-| Unconstrained Delegation Enabled On An Account | high | 4738/4742 newly setting TRUSTED_FOR_DELEGATION (0x80000) |
+| Unconstrained Delegation Enabled On An Account | high | 4738/4742 newly setting Trusted For Delegation (SAM flag 0x2000 in the event) |
 | Delegation Targets Set On An Account | medium | 4738/4742 with AllowedToDelegateTo, or a 5136 adding `msDS-AllowedToDelegateTo` |
 | Certificate Template Allows The Enrollee To Supply The Subject | high | a 5136 setting ENROLLEE_SUPPLIES_SUBJECT in a template's `msPKI-Certificate-Name-Flag` (ESC1) |
 | Windows Event Log Cleared | high | Security log cleared (1102) or System log cleared (104) on any Windows host |

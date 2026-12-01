@@ -105,10 +105,13 @@ func TestShippedRulesADDirectoryChanges(t *testing.T) {
 		{"sid history 4765", sec("4765", m("TargetUserName", "bob")), sidHistory},
 		{"4738 without sid history", sec("4738", m("TargetUserName", "bob", "SidHistory", "-", "DisplayName", "Bob")), ""},
 
-		{"unconstrained delegation", sec("4742", m("TargetUserName", "APP01$", "SamAccountName", "-", "OldUacValue", "0x1000", "NewUacValue", "0x81000", "SubjectUserName", "adm-alice")), unconstr},
-		{"unconstrained user 4738", sec("4738", m("TargetUserName", "svc-app", "OldUacValue", "0x210", "NewUacValue", "0x80210")), unconstr},
-		{"already unconstrained", sec("4742", m("TargetUserName", "DC01$", "SamAccountName", "-", "OldUacValue", "0x82000", "NewUacValue", "0x82001", "SubjectUserName", "adm-alice")), ""},
+		{"unconstrained delegation", sec("4742", m("TargetUserName", "APP01$", "SamAccountName", "-", "OldUacValue", "0x80", "NewUacValue", "0x2080", "SubjectUserName", "adm-alice")), unconstr},
+		{"unconstrained user 4738", sec("4738", m("TargetUserName", "svc-app", "OldUacValue", "0x10", "NewUacValue", "0x2010")), unconstr},
+		{"already unconstrained", sec("4742", m("TargetUserName", "DC01$", "SamAccountName", "-", "OldUacValue", "0x2100", "NewUacValue", "0x2101", "SubjectUserName", "adm-alice")), ""},
 		{"uac change without delegation", sec("4738", m("TargetUserName", "bob", "OldUacValue", "0x210", "NewUacValue", "0x211")), ""},
+		{"delegation removed", sec("4738", m("TargetUserName", "svc-app", "OldUacValue", "0x2010", "NewUacValue", "0x10")), ""},
+		{"ldap-style 0x80000 is not the event format", sec("4738", m("TargetUserName", "svc-app", "OldUacValue", "0x10", "NewUacValue", "0x80010")), ""},
+		{"delegation with high flags", sec("4742", m("TargetUserName", "APP02$", "OldUacValue", "0x100080", "NewUacValue", "0x102080")), unconstr},
 
 		{"constrained delegation 4738", sec("4738", m("TargetUserName", "svc-sql", "AllowedToDelegateTo", "cifs/fs01.example.local")), constr},
 		{"constrained delegation 5136", sec("5136", m("ObjectDN", "CN=svc-sql,CN=Users,DC=example,DC=local", "ObjectClass", "user",

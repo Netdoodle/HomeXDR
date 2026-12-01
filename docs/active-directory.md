@@ -34,6 +34,11 @@ raw EventData:
 
 The field names for 4662, 4720, 4738, 4741, 4742, 4728, 4729, 4732, 4733, 4756, 4757, 4768,
 4769, 4771, 4776 and 5136 were checked against a real Windows Server 2025 domain controller.
+On the same DC, the values the rules depend on were checked too: group membership events
+carry the group's SID in `TargetSid` (Domain Admins ends in `-512`); 4738 and 4742 log
+`OldUacValue` and `NewUacValue` as SAM account flags in hex, where "Trusted For Delegation"
+is `0x2000` (not the LDAP `0x80000`); and a permission change on the domain root logs 4662
+with `AccessMask` `0x40000` and `ObjectType` `%{19195a5b-6da0-11d0-afd3-00c04fd930c9}`.
 
 ## The audit-gap check
 
@@ -58,7 +63,10 @@ whose system access control list (SACL) asks for it, so the subcategory being on
 enough. On a DC the agent also reads the SACLs of the domain root, `CN=AdminSDHolder` and the
 Group Policy container (`CN=Policies,CN=System`) and lists any that have no success audit
 entry for Everyone or Authenticated Users. The check is coarse: it confirms an audit entry
-exists, not that it covers the exact rights a rule needs. The default policy does not audit
+exists, not that it covers the exact rights a rule needs. A new Windows Server 2025 domain
+already has such entries on all three objects: Everyone for writes and permission changes,
+and Domain Users and Administrators for extended rights, which covers the replication rights
+DCSync uses. The default policy does not audit
 user objects, so rules that watch changes to users (shadow credentials, for example) need a
 SACL you add yourself.
 
@@ -130,7 +138,7 @@ that moves a rule between them shows up as a failing test when the copies are re
 
 | Rule | Event IDs | Audit subcategory | Verdict |
 |---|---|---|---|
-| Powerview Add-DomainObjectAcl DCSync AD Extend Right | 5136 | Directory Service Changes | works: needs a SACL on the object; the default policy does not audit user objects |
+| Powerview Add-DomainObjectAcl DCSync AD Extend Right | 5136 | Directory Service Changes | works, but noisy: on a real DC it fired on an unrelated permission change to the domain root, because the domain root's full descriptor always lists the replication rights of the DC groups |
 | AD Object WriteDAC Access | 4662 | Directory Service Access | works: upstream compares ObjectType exactly; a real DC logs it as %{guid}, which does not match, so only the bare form fires |
 | Suspicious Machine Account Replication - DcSync Indicator | 4662 | Directory Service Access | works: needs a SACL on the domain root object |
 | Active Directory Replication from Non Machine Account - DcSync Indicator | 4662 | Directory Service Access | works: needs a SACL on the domain root object |
