@@ -57,6 +57,13 @@ type Finding struct {
 	Entity                   string
 	Source, Destination      *event.Endpoint
 	Data                     map[string]any
+	// Tags replace the default network tags; ATT&CK tags ("attack.t1558.001") map the
+	// alert to techniques.
+	Tags []string
+	// HostID and Hostname file the finding under a registered host, such as the domain
+	// controller that logged what it is about. Empty files it under the server, named
+	// after the home device involved.
+	HostID, Hostname string
 }
 
 // Deps is what the runner needs from the rest of the server.
@@ -101,6 +108,7 @@ const (
 	needFlows                    // NetFlow alone
 	needDNS                      // DNS logs naming the client
 	needFirewall                 // firewall rows or NetFlow, either is enough
+	needKerberos                 // Kerberos events from a domain controller's Security log
 )
 
 // Spec describes a detector.
@@ -287,6 +295,8 @@ func (r *Runner) runOne(parent context.Context, s *Spec) {
 			runErr = s.run(rc)
 			if until := rc.learningUntil(); rc.learning() {
 				st.State, st.LearningUntil = StatusLearning, &until
+			} else if rc.warmingUp {
+				st.State = StatusLearning
 			}
 			found = rc.raised
 			if err := rc.save(); err != nil && runErr == nil {
@@ -328,6 +338,7 @@ const (
 	partialText = "Running on firewall rows only, which rarely name the device behind NAT. NetFlow gives it the full picture. See docs/network-visibility.md."
 	wantDNS     = "Unbound query logs, or Suricata DNS events. See docs/network-visibility.md."
 	wantRows    = "Firewall logs or NetFlow. See docs/network-visibility.md."
+	wantDCLogs  = "The Security log of a domain controller running the HomeXDR agent, with Kerberos service ticket auditing on. See docs/active-directory.md."
 )
 
 // checkData reports how much of a detector's input exists.
@@ -359,6 +370,11 @@ func (r *Runner) checkData(ctx context.Context, s *Spec, now time.Time) (dataLev
 			return levelFull, ""
 		}
 		return levelNone, wantRows
+	case needKerberos:
+		if has(serviceTicketFilter) {
+			return levelFull, ""
+		}
+		return levelNone, wantDCLogs
 	}
 	if flows() {
 		return levelFull, ""
@@ -545,6 +561,8 @@ type runCtx struct {
 	removed map[string]bool
 	raised  int
 	started time.Time
+	// warmingUp is set by a detector that waits for enough history before it reports.
+	warmingUp bool
 }
 
 func (r *Runner) newRunCtx(ctx context.Context, s *Spec, ds DetectorSetting, level dataLevel, now time.Time) (*runCtx, error) {

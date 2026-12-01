@@ -67,6 +67,8 @@ var techniqueNames = map[string]string{
 	"T1547.001": "Registry Run Keys / Startup Folder",
 	"T1548":     "Abuse Elevation Control Mechanism",
 	"T1548.003": "Sudo and Sudo Caching",
+	"T1558":     "Steal or Forge Kerberos Tickets",
+	"T1558.001": "Golden Ticket",
 	"T1562":     "Impair Defenses",
 	"T1562.001": "Disable or Modify Tools",
 	"T1562.004": "Disable or Modify System Firewall",

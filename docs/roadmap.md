@@ -176,8 +176,8 @@ ships on its own and has a "done when" line. Phase 3 uses the GOAD lab
 | Phase | What | Status |
 |---|---|---|
 | 1 | DC audit setup and event coverage | Done, verified on a real DC |
-| 2 | AD detection rule pack | 21 rules and tests in; lab check is Phase 3 |
-| 3 | Test lab and walkthrough | Not started |
+| 2 | AD detection rule pack | Done, fired in the lab (Phase 3) |
+| 3 | Test lab and walkthrough | Done, run on a real DC |
 | 4 | Directory sync (identity inventory) | Not started |
 | 5 | Identity view and attack paths | Not started |
 | 6 | Domain-aware response actions | Not started |
@@ -231,8 +231,8 @@ ships on its own and has a "done when" line. Phase 3 uses the GOAD lab
   now see host roles (`host.roles`), the NTLM rule is limited to DCs and CAs, three more rules
   (domain root WRITE_DAC, CA request with SAN, CA permissions or audit filter changed), and
   the audit check covers more subcategories, certificate authorities and the SACLs on the
-  domain root, AdminSDHolder and the Group Policy container. Still open: firing each rule in
-  the lab (Phase 3), and golden tickets forged with the AES key.
+  domain root, AdminSDHolder and the Group Policy container. The lab run (Phase 3) fired the
+  rules on real attacks; the AES golden ticket is now covered by a server-side detector.
 
 ### Phase 3: Test lab and walkthrough
 - A write-up for running GOAD with HomeXDR agents on its domain controllers and servers, in
@@ -240,6 +240,15 @@ ships on its own and has a "done when" line. Phase 3 uses the GOAD lab
 - A table of GOAD attack techniques: what HomeXDR detects, what it misses, and why.
 - A short list of known gaps that feeds back into Phase 2.
 - **Done when:** the table comes from an actual run, not from reading the code.
+- **Status (November 2026):** done. [ad-lab.md](ad-lab.md) has the GOAD walkthrough and a
+  results table from a run against a single Windows Server 2025 DC (Impacket from another
+  machine, plus PowerShell for the LDAP changes). Eleven of fourteen techniques raised the
+  expected alert or failed against the DC's defaults. The other three were gaps: the AES golden ticket
+  (new detector, Service ticket without a TGT, which flags a service ticket for an account
+  with no TGT in the prior 10 hours); RBCD, which needs a SACL on computer objects that a
+  default domain lacks (the DC audit check now reports it); and AES Kerberoasting (still open). Not run:
+  log clearing, SID history, AdminSDHolder, AD CS and NTLM relay; and a full
+  GOAD build with a second forest has not been tested.
 
 ### Phase 4: Directory sync (identity inventory)
 - An optional read-only LDAP connector with a service account, set up in the console.

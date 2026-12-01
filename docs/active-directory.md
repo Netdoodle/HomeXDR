@@ -4,6 +4,8 @@ How HomeXDR sees an Active Directory domain: what the Windows agent collects on 
 controller (DC), how it checks that the DC logs enough, and how to bring in the public Sigma
 rules for AD, along with HomeXDR's own AD rules.
 
+To test the rules against real attacks, see [ad-lab.md](ad-lab.md).
+
 ## What the agent collects on a domain controller
 
 The agent tags a host as a domain controller (`roles: ["domain_controller"]`, shown as a
@@ -69,6 +71,14 @@ and Domain Users and Administrators for extended rights, which covers the replic
 DCSync uses. The default policy does not audit
 user objects, so rules that watch changes to users (shadow credentials, for example) need a
 SACL you add yourself.
+
+Computer objects are not audited for resource-based constrained delegation (RBCD) by
+default either: a write to `msDS-AllowedToActOnBehalfOfOtherIdentity` logs only a 4742 with
+no detail, so the RBCD rule cannot fire. The agent therefore also checks the domain root for
+an audit entry that computers inherit and that covers writes to that attribute (or all
+properties), and lists "Computer objects (delegation)" when there is none. To add it: on the
+domain root, Auditing, add Everyone, Success, applies to "Descendant Computer objects", and
+tick Write msDS-AllowedToActOnBehalfOfOtherIdentity.
 
 ## Public Sigma AD rules
 
@@ -238,8 +248,11 @@ Known limits:
 
 - The log-cleared rule fires on any Windows host on purpose. The NTLM rule fires only on
   domain controllers and certificate authorities, so relay to a member server is not covered.
-- A golden ticket made with the AES key looks like a normal ticket in the DC's log. Only
-  the RC4 case is flagged.
+- A golden ticket made with the AES key looks like a normal ticket in the DC's log. The
+  rules flag only the RC4 case; the server-side detector
+  [Service ticket without a TGT](behavior.md#service-ticket-without-a-tgt) flags the AES case
+  by the TGT that is missing, as long as every DC runs the agent.
+- Kerberoasting with AES tickets is not flagged; only RC4 requests are.
 - The NTLM rule cannot check that a computer account's address belongs to that computer,
   because Sigma cannot compare two fields. Check the address in the alert.
 - A certificate requested for another user through a template that lets the enrollee supply

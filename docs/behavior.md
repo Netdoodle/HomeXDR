@@ -23,6 +23,7 @@ yet been measured on yours, so tune them in **Settings → Network** as findings
 | Internal scan | `net:internal-scan` | Medium | Firewall rows or NetFlow | None |
 | Rogue DHCP server | `net:rogue-dhcp` | Medium | Firewall rows or NetFlow | 3 days |
 | Exposed service | `net:exposure` | Medium | Firewall rows or NetFlow | 3 days |
+| Service ticket without a TGT | `ad:service-ticket-without-tgt` | High | The Security log of each domain controller, from the HomeXDR agent | Until 10 hours of DC Kerberos events exist |
 
 ### Status
 
@@ -88,6 +89,19 @@ firewall seeing the broadcast, is not visible here.
 An allowed connection from a public address to a home address and port. Firewall rows are reliable for this, since they log the packet that opens a connection, but only for rules with logging on. With NetFlow,
 replies look the same as new connections, so only TCP to a port below 1024 from a higher port counts. Services on the firewall itself, such as a reverse proxy, are not internal and do not count. List yours under
 **Expected services**, or let the learning period pick them up.
+
+### Service ticket without a TGT
+
+A domain controller issued a Kerberos service ticket (4769) to a user account that got no
+ticket-granting ticket (4768) or renewal (4770) from any domain controller in the 10 hours
+before. That is what a golden ticket forged with the krbtgt AES key looks like: the forger
+skips the TGT request and goes straight to service tickets. The ticket itself looks normal
+in the DC's log, so a Sigma rule cannot catch it. Computer accounts and delegated (S4U)
+tickets are skipped. "Hours a TGT lasts" should match the domain's maximum user ticket
+lifetime. False positives: a TGT issued by a domain controller without the agent (including
+one in a trusted domain), or an account whose logon name differs from its UPN prefix. It
+cannot see a forged ticket for an account that also got a real TGT in the window. Checked
+against a real forged ticket in the [AD test lab](ad-lab.md#results-from-a-test-run).
 
 ## Limits on load
 

@@ -75,3 +75,40 @@ func TestNetworkFindingsNameTheDevice(t *testing.T) {
 		t.Fatalf("top hosts: %+v", top)
 	}
 }
+
+// A finding about a registered host, such as a domain controller, is filed under that
+// host, keeps its own tags and maps its ATT&CK tags.
+func TestBehaviorFindingOnHost(t *testing.T) {
+	ctx := context.Background()
+	c := newRepoTestCore(t)
+	f := behavior.Finding{
+		Rule: "ad:service-ticket-without-tgt", Title: "Kerberos Service Ticket Without A Ticket-Granting Ticket",
+		Severity: store.SevHigh, Entity: "kerberos_no_tgt|administrator",
+		Tags:   []string{"behavior", "active_directory", "attack.credential_access", "attack.t1558.001"},
+		HostID: "dc1", Hostname: "DC01",
+		Source: &event.Endpoint{IP: "192.0.2.66"},
+		Data:   map[string]any{"account": "administrator"},
+	}
+	if err := c.raiseBehavior(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := c.State.ListAlerts(ctx, store.AlertFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("%d alerts", len(list))
+	}
+	a := list[0]
+	if a.HostID != "dc1" || a.Hostname != "DC01" || a.Severity != store.SevHigh {
+		t.Fatalf("alert %+v", a)
+	}
+	var tactic, technique bool
+	for _, m := range a.Mitre {
+		tactic = tactic || m.Tactic == "Credential Access"
+		technique = technique || m.TechniqueID == "T1558.001" && m.Technique == "Golden Ticket"
+	}
+	if !tactic || !technique || len(a.Rule.Tags) != 4 {
+		t.Fatalf("mitre %+v tags %v", a.Mitre, a.Rule.Tags)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/Netdoodle/homexdr/server/internal/detect"
 	"github.com/Netdoodle/homexdr/server/internal/store"
 	"github.com/Netdoodle/homexdr/shared/event"
 )
@@ -72,6 +73,7 @@ func (c *Core) RaiseFinding(ctx context.Context, f Finding) error {
 		Rule: store.AlertRule{
 			ID: f.RuleID, Title: f.Title, Description: f.Description, Level: f.Severity, Tags: f.Tags,
 		},
+		Mitre:       toStoreMitre(detect.MitreFromTags(f.Tags)),
 		Severity:    f.Severity,
 		Event:       ev,
 		DedupEntity: f.Entity,

@@ -163,13 +163,23 @@ func (c *Core) adguardAddr(ctx context.Context, name string) (string, error) {
 	return "", fmt.Errorf("look up %s: %w", name, err)
 }
 
-// raiseBehavior turns a detector's finding into an alert.
+// raiseBehavior turns a detector's finding into an alert. Network findings are filed
+// under the server and named after the home device; a finding about a registered host,
+// such as a domain controller, is filed under that host.
 func (c *Core) raiseBehavior(ctx context.Context, f behavior.Finding) error {
+	tags := f.Tags
+	if tags == nil {
+		tags = []string{"network", "behavior"}
+	}
+	hostID, hostname := f.HostID, f.Hostname
+	if hostID == "" {
+		hostname = c.homeDevice(f.Source, f.Destination)
+	}
 	return c.RaiseFinding(ctx, Finding{
 		RuleID: f.Rule, Title: f.Title, Description: f.Description, Severity: f.Severity,
-		Tags: []string{"network", "behavior"}, Entity: f.Entity, Dataset: "homexdr.behavior", Message: f.Description,
-		Hostname: c.homeDevice(f.Source, f.Destination),
-		Source:   f.Source, Destination: f.Destination, Data: f.Data,
+		Tags: tags, Entity: f.Entity, Dataset: "homexdr.behavior", Message: f.Description,
+		HostID: hostID, Hostname: hostname,
+		Source: f.Source, Destination: f.Destination, Data: f.Data,
 	})
 }
 

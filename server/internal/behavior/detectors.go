@@ -141,6 +141,15 @@ func catalog() []*Spec {
 			},
 			Lists: []ListDef{{Key: "expected", Label: "Expected services", Help: "One per line, such as 192.168.120.20:443, tcp/443 or 443.", Kind: "endpoint"}},
 		},
+		{
+			ID: "kerberos_no_tgt", Rule: "ad:service-ticket-without-tgt", Title: "Service ticket without a TGT",
+			About: "A domain controller issuing a Kerberos service ticket to an account that got no ticket-granting ticket beforehand, the trace a forged (golden) ticket leaves. Needs the HomeXDR agent on every domain controller.",
+			Need:  needKerberos, run: runKerberosNoTGT,
+			Thresholds: []Threshold{
+				{"lookback_hours", "Hours a TGT lasts", "A ticket-granting ticket or renewal this long before the service ticket counts. Match the domain's maximum user ticket lifetime (10 hours by default).", defaultTGTLookbackHours, 1, 168},
+				reportedDays(1),
+			},
+		},
 	}
 }
 

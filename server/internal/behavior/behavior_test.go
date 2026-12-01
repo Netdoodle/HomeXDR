@@ -798,7 +798,7 @@ func TestSettings(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	views := h.r.DetectorViews()
-	if len(views) != 8 {
+	if len(views) != 9 {
 		t.Fatalf("%d detectors", len(views))
 	}
 	want := map[string]float64{"min_count": 10, "min_span_sec": 600, "max_cv": 0.15, "min_interval_sec": 5, "reported_days": 7}
