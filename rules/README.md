@@ -12,9 +12,10 @@ HomeXDR loads [Sigma](https://sigmahq.io/) rules from three places:
 
 `rules/homexdr/` holds rules for what community rule sets leave out on a homelab: Docker and
 Unraid hosts, SSH, DNS lookups from a resolver's query log, OPNsense (audit and firewall logs), macOS security events,
-the agents' decoy files, and attempts to switch HomeXDR's own monitoring off. They load with the server and are tested
+the agents' decoy files, Active Directory domain controllers ([AD guide](../docs/active-directory.md#homexdrs-ad-rules)), and attempts to switch HomeXDR's own monitoring off. They load with the server and are tested
 in `server/internal/detect/homexdr_rules_test.go`, `homexdr_rules2_test.go`, `homexdr_rules3_test.go`,
-`homexdr_rules_macos_test.go`, `homexdr_rules_defender_test.go`, `homexdr_rules_decoy_test.go`
+`homexdr_rules_macos_test.go`, `homexdr_rules_defender_test.go`, `homexdr_rules_decoy_test.go`,
+`homexdr_rules_ad_cred_test.go`, `homexdr_rules_ad_dir_test.go`
 and (the correlation rules) `correlation_test.go`.
 They are also published at [Netdoodle/HomeXDR-SIGMA-rules](https://github.com/Netdoodle/HomeXDR-SIGMA-rules).
 
@@ -85,10 +86,30 @@ to the destination's Applications.
 | Process Connected To Many Ports On One Address | medium | correlation: one process trying 25 or more ports on one address within a minute (a port scan) |
 | Decoy File Modified, Deleted Or Renamed | critical | a change, deletion, rename or replacement of a decoy file the agent placed ([decoys.md](../docs/decoys.md)) |
 | Decoy File Opened | high | a decoy file opened or read (Linux agents only) |
+| Kerberos Service Ticket Requested With Weak Encryption | medium | an RC4 (0x17) service ticket for a service that is not a computer account or krbtgt: Kerberoasting |
+| One Account Requested RC4 Tickets For Many Services | high | one account getting RC4 service tickets for 5 or more different services within 10 minutes |
+| Kerberos TGT Issued Without Pre-Authentication | medium | a TGT issued with no pre-authentication (event 4768): AS-REP roasting |
+| Directory Replication Requested By A Non-Computer Account | high | a replication right used in event 4662 by an account that is not a computer account: DCSync |
+| One Address Failed Authentication For Many Different Users | medium | one address failing logons (4625) or Kerberos pre-auth (4771) for 10 or more different users within 10 minutes: password spraying |
+| Service Ticket For krbtgt Encrypted With RC4 | medium | an RC4 service ticket for krbtgt, a weak golden ticket indicator |
+| Computer Account Logged On Over The Network With NTLM | medium | a computer account logging on over the network with NTLM: possible relay or coercion |
+| Member Added To A Privileged Active Directory Group | high | 4728/4732/4756 adding to Domain, Enterprise or Schema Admins, Administrators, Account, Backup, Server or Print Operators, DnsAdmins, Group Policy Creator Owners or Key Admins (by SID), or removal from Protected Users |
+| AdminSDHolder Object Modified | high | a directory change (5136) to `CN=AdminSDHolder,CN=System` |
+| Computer Account Created By A User Account | medium | a computer account (4741) created by a user rather than a machine account: machine account quota abuse, or an admin joining a device |
+| Computer Account Renamed Or Given An SPN By A User | high | a 4742 dropping the trailing `$` from the name (noPac), or a user setting a computer's SPN or DNS host name |
+| Resource-Based Constrained Delegation Configured On An Object | high | a 5136 writing `msDS-AllowedToActOnBehalfOfOtherIdentity` |
+| Group Policy Object Modified | low | a 5136 on a Group Policy container (every GPO edit by an admin also fires) |
+| SID History Added To An Account | high | 4765/4766, or a 4738 that sets SidHistory |
+| Unconstrained Delegation Enabled On An Account | high | 4738/4742 newly setting TRUSTED_FOR_DELEGATION (0x80000) |
+| Delegation Targets Set On An Account | medium | 4738/4742 with AllowedToDelegateTo, or a 5136 adding `msDS-AllowedToDelegateTo` |
+| Certificate Template Allows The Enrollee To Supply The Subject | high | a 5136 setting ENROLLEE_SUPPLIES_SUBJECT in a template's `msPKI-Certificate-Name-Flag` (ESC1) |
+| Windows Event Log Cleared | high | Security log cleared (1102) or System log cleared (104) on any Windows host |
 
-The two correlation rules count events of a base rule in the same file: **Failed Login From
-An Address** and **Outbound Connection By A Process**. Those base rules raise no alerts of
-their own (see [Threshold and correlation rules](#threshold-and-correlation-rules)).
+The correlation rules count events of a base rule in the same file. **Failed Login From
+An Address**, **Outbound Connection By A Process** and **Failed Domain Authentication From An
+Address** raise no alerts of their own; **Kerberos Service Ticket Requested With Weak
+Encryption** alerts on its own and also feeds **One Account Requested RC4 Tickets For Many
+Services** (see [Threshold and correlation rules](#threshold-and-correlation-rules)).
 
 The Docker rules match what Unraid's Docker manager runs when it updates a privileged
 container; those commands carry `labels.maintenance: docker-update`, which Settings ->

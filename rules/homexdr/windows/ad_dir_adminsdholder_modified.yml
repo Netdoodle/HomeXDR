@@ -1,0 +1,29 @@
+title: AdminSDHolder Object Modified
+id: c35d03cf-9dcf-4473-9a17-aacce83806ac
+status: experimental
+description: |
+  A directory object change (event 5136) hit CN=AdminSDHolder,CN=System. Its ACL is copied
+  every hour onto every protected account and group (Domain Admins and others), so an
+  attacker who adds an entry to it gets a backdoor that survives clean-up of the individual
+  accounts. Look at the nTSecurityDescriptor value and the account that wrote it. Needs
+  Directory Service Changes auditing and a SACL on the object (on by default for
+  AdminSDHolder on a domain controller).
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1098/
+tags:
+  - attack.persistence
+  - attack.privilege-escalation
+  - attack.t1098
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 5136
+    ObjectDN|contains: 'CN=AdminSDHolder,CN=System'
+  condition: selection
+falsepositives:
+  - Rare deliberate delegation changes by a domain administrator
+level: high

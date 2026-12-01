@@ -1,0 +1,30 @@
+title: Directory Replication Requested By A Non-Computer Account
+id: 04b86fbf-478c-47f9-b59b-a8ef99b5d266
+status: experimental
+description: |
+  A directory object was accessed (event 4662) with a replication right (DS-Replication-
+  Get-Changes, -All or -In-Filtered-Set) by an account that is not a computer account. Only
+  domain controllers replicate; a user account doing it is DCSync, which pulls password
+  hashes (including krbtgt) from the domain without touching the DC's disk. Check the account
+  and source host at once. Needs "Audit Directory Service Access" on the domain controllers.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1003/006/
+tags:
+  - attack.credential-access
+  - attack.t1003.006
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4662
+    ds_replication_right: 'true'
+  computer_account:
+    SubjectUserName|endswith: '$'
+  condition: selection and not computer_account
+falsepositives:
+  - Azure AD Connect or another directory sync account that was granted the replication rights
+  - Backup or migration tools run by an administrator with those rights
+level: high

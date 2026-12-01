@@ -1,0 +1,34 @@
+title: Delegation Targets Set On An Account
+id: a50d4986-5778-4709-80f9-b4b37e56c3dc
+status: experimental
+description: |
+  msDS-AllowedToDelegateTo was set on an account (events 4738 and 4742 with AllowedToDelegateTo,
+  or event 5136 adding the attribute). The account may then request tickets to those services
+  as any user. Attackers use it to move to a service such as cifs or ldap on a server or
+  domain controller. Check the service list, the account's owner and whether the change was
+  planned.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1134/005/
+tags:
+  - attack.privilege-escalation
+  - attack.lateral-movement
+  - attack.t1134.005
+logsource:
+  product: windows
+  service: security
+detection:
+  account_changed:
+    EventID:
+      - 4738
+      - 4742
+    AllowedToDelegateTo|contains: '/'
+  directory_write:
+    EventID: 5136
+    AttributeLDAPDisplayName: msDS-AllowedToDelegateTo
+    OperationType: '%%14674'
+  condition: account_changed or directory_write
+falsepositives:
+  - Planned constrained delegation for web, SQL or file services
+level: medium

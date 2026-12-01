@@ -1,0 +1,32 @@
+title: Group Policy Object Modified
+id: 37e0d04a-1f96-4dda-bf76-3768f2899ad7
+status: experimental
+description: |
+  A Group Policy container object in Active Directory was changed (event 5136 on a
+  groupPolicyContainer, or any object under CN=Policies,CN=System). Attackers edit GPOs to
+  run code on every computer the policy applies to, to turn off Defender or to add local
+  administrators. The attributes gPCFileSysPath, gPCMachineExtensionNames and versionNumber
+  show a change to what the policy does; the files themselves live in SYSVOL. Review the
+  change in the Group Policy Management console and match it against admin activity. It is
+  a low-level rule because administrators edit GPOs routinely.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1484/001/
+tags:
+  - attack.defense-evasion
+  - attack.privilege-escalation
+  - attack.t1484.001
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 5136
+  gpo:
+    - ObjectClass: groupPolicyContainer
+    - ObjectDN|contains: 'CN=Policies,CN=System'
+  condition: selection and gpo
+falsepositives:
+  - Normal Group Policy edits by domain administrators, each edit raises several events
+level: low

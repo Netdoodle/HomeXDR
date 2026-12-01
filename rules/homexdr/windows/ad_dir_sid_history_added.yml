@@ -1,0 +1,32 @@
+title: SID History Added To An Account
+id: 42dc487a-7e4c-4f76-b17e-3de50cd0eb49
+status: experimental
+description: |
+  SID history was added to an account: event 4765 (added) or 4766 (the attempt failed), or
+  event 4738 with a value in SidHistory. A SID history entry carries the access of another
+  account, so adding a privileged SID (such as Domain Admins) silently makes the account an
+  administrator. Check the SID named in the event and the account that made the change.
+  Outside a domain migration nothing should set SID history.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1134/005/
+tags:
+  - attack.persistence
+  - attack.privilege-escalation
+  - attack.t1134.005
+logsource:
+  product: windows
+  service: security
+detection:
+  history_event:
+    EventID:
+      - 4765
+      - 4766
+  account_changed:
+    EventID: 4738
+    SidHistory|contains: 'S-1-'
+  condition: history_event or account_changed
+falsepositives:
+  - Domain migrations with ADMT or similar tools
+level: high

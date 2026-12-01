@@ -1,0 +1,31 @@
+title: Service Ticket For krbtgt Encrypted With RC4
+id: 1dfa0842-29c9-4a7b-9f7b-49028032f9f3
+status: experimental
+description: |
+  A domain controller issued a Kerberos service ticket for krbtgt encrypted with RC4 (event
+  4769). Normal clients get AES tickets in a domain that has moved off RC4, so this can mean a
+  forged ticket-granting ticket (a golden ticket made with the krbtgt hash and an RC4 tool
+  default). This is a weak indicator and can be missed: a golden ticket made with the AES key
+  looks normal, and the agent cannot compare the account's domain or SID against the
+  directory. Treat a hit as a prompt to check the account and source host, and to review
+  whether the krbtgt password was ever exposed (for example by a DCSync alert).
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1558/001/
+tags:
+  - attack.credential-access
+  - attack.t1558.001
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4769
+    ServiceName: 'krbtgt'
+    TicketEncryptionType: '0x17'
+    Status: '0x0'
+  condition: selection
+falsepositives:
+  - Old clients or trusts that still negotiate RC4 in a domain that allows it
+level: medium

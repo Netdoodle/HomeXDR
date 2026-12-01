@@ -1,0 +1,33 @@
+title: Computer Account Created By A User Account
+id: 339d4352-4fc5-425f-910c-da30daf1b8d3
+status: experimental
+description: |
+  A computer account was created (event 4741) by a normal user account rather than by a
+  machine account. Any authenticated user may create up to ms-DS-MachineAccountQuota (10 by
+  default) computer accounts, which attackers use to get a controlled machine account for
+  resource-based constrained delegation, noPac and relay attacks. Check the account named
+  in SubjectUserName, whether the new computer is a real device being joined, and set
+  ms-DS-MachineAccountQuota to 0 if users should not join machines.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://learn.microsoft.com/windows-server/identity/ad-ds/manage/understand-security-identifiers
+  - https://attack.mitre.org/techniques/T1136/002/
+tags:
+  - attack.persistence
+  - attack.privilege-escalation
+  - attack.t1136.002
+  - attack.t1098
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4741
+  machine_subject:
+    SubjectUserName|endswith: '$'
+  condition: selection and not machine_subject
+falsepositives:
+  - Administrators and join accounts adding devices to the domain (the rule cannot tell an admin from a user)
+  - Imaging and provisioning service accounts
+level: medium

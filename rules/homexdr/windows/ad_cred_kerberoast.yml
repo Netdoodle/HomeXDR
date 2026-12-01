@@ -1,0 +1,66 @@
+title: Kerberos Service Ticket Requested With Weak Encryption
+id: add69434-31b5-4485-8f35-4775fb0f87c0
+name: homexdr_kerberoast_rc4_ticket
+status: experimental
+description: |
+  A domain controller issued a Kerberos service ticket (event 4769) encrypted with RC4
+  (0x17) for a service that is a user-style account, not a computer account and not krbtgt.
+  That is how Kerberoasting looks: an attacker asks for tickets and cracks the RC4-encrypted
+  part offline to recover the service account's password. Old services and printers still
+  ask for RC4, so check who asked (the account and source address), whether the service
+  account really needs RC4, and whether the same account asked for many services (see the
+  correlation rule below). Tickets for an account set to AES only should never be RC4.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1558/003/
+tags:
+  - attack.credential-access
+  - attack.t1558.003
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4769
+    TicketEncryptionType: '0x17'
+    Status: '0x0'
+  computer_or_tgt:
+    - ServiceName|endswith: '$'
+    - ServiceName: 'krbtgt'
+  condition: selection and not computer_or_tgt
+falsepositives:
+  - Legacy applications, printers or appliances that only support RC4
+  - Service accounts whose msDS-SupportedEncryptionTypes still allows RC4 and nothing else
+level: medium
+---
+title: One Account Requested RC4 Tickets For Many Services
+id: 7d39ba8d-4b9f-4ad9-95cf-7542e39c2ea9
+status: experimental
+description: |
+  One account asked for RC4-encrypted Kerberos service tickets for at least 5 different
+  services within 10 minutes. Real clients ask for the few services they use; asking for
+  many at once is the pattern of Kerberoasting tools, which request a ticket for every
+  account with a service principal name. Find the source address, check whether that host
+  and account belong together, and reset the passwords of the service accounts named.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1558/003/
+tags:
+  - attack.credential-access
+  - attack.t1558.003
+correlation:
+  type: value_count
+  rules:
+    - homexdr_kerberoast_rc4_ticket
+  group-by:
+    - TargetUserName
+  timespan: 10m
+  generate: true
+  condition:
+    gte: 5
+    field: ServiceName
+falsepositives:
+  - A vulnerability scanner or inventory tool that probes service principals
+level: high

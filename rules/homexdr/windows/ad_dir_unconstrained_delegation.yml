@@ -1,0 +1,35 @@
+title: Unconstrained Delegation Enabled On An Account
+id: a5d28259-7c92-4e59-ad87-c937b58ab091
+status: experimental
+description: |
+  The TRUSTED_FOR_DELEGATION flag (0x80000) was newly set in an account's UserAccountControl
+  (events 4738 and 4742). A server with unconstrained delegation stores the Kerberos ticket
+  of everyone who authenticates to it, so an attacker who controls such a server can reuse
+  the tickets, including a domain controller's with the printer bug. Check the account in
+  TargetUserName and whether the change was planned. Domain controllers carry the flag by
+  design.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1558/
+tags:
+  - attack.privilege-escalation
+  - attack.credential-access
+  - attack.t1134.005
+  - attack.t1098
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID:
+      - 4738
+      - 4742
+    NewUacValue|re: '^0[xX][0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{4}$'
+  was_set:
+    OldUacValue|re: '^0[xX][0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{4}$'
+  condition: selection and not was_set
+falsepositives:
+  - Promoting a server to a domain controller
+  - Legacy applications that still need unconstrained delegation
+level: high

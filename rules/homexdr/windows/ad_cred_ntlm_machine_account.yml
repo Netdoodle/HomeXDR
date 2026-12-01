@@ -1,0 +1,32 @@
+title: Computer Account Logged On Over The Network With NTLM
+id: 878bed65-53bf-4d8a-85fe-adca0dadf4bd
+status: experimental
+description: |
+  A computer account (name ends in $) logged on over the network using NTLM (event 4624,
+  logon type 3). Computers normally use Kerberos, so NTLM from a machine account can be the
+  result of NTLM relay or authentication coercion (PetitPotam, PrinterBug), where an attacker
+  makes a server or domain controller authenticate to them and relays it. Check the source
+  address: it should be that computer's own address. The agent cannot compare the account to
+  the source host, so this rule fires on every case and needs a look at the address.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1557/001/
+tags:
+  - attack.credential-access
+  - attack.t1557.001
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4624
+    LogonType: '3'
+    AuthenticationPackageName: 'NTLM'
+    TargetUserName|endswith: '$'
+    source.ip|exists: true
+  condition: selection
+falsepositives:
+  - Older servers or clients, and access by IP address or to a name with no SPN, which fall back to NTLM
+  - Backup and clustering software that authenticates as the machine account
+level: medium

@@ -108,6 +108,8 @@ var knownEvents = map[string]string{
 	"security/4757":                  "member removed from a universal security group",
 	"security/4662":                  "directory object accessed",
 	"security/4673":                  "sensitive privilege used",
+	"security/4765":                  "SID history added to an account",
+	"security/4766":                  "adding SID history to an account failed",
 	"security/4771":                  "Kerberos pre-authentication failed",
 	"security/5136":                  "directory object modified",
 	"security/4768":                  "Kerberos TGT requested",

@@ -1,0 +1,31 @@
+title: Windows Event Log Cleared
+id: 7b215f51-2e4c-45b3-abfc-0ce35e6c193b
+status: experimental
+description: |
+  The Security log was cleared (event 1102) or the System log was cleared (event 104). Attackers
+  clear the logs to hide what they did, and on a domain controller that removes the record
+  of every logon and directory change. The event names the account that cleared it
+  (SubjectUserName). Check what happened on the host just before, and whether anyone
+  planned to clear the log. HomeXDR does not tell rules whether a host is a domain
+  controller, so this rule fires on any Windows host; the alert page shows the host's
+  roles.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1070/001/
+tags:
+  - attack.defense-evasion
+  - attack.t1070.001
+logsource:
+  product: windows
+detection:
+  security_cleared:
+    EventID: 1102
+    Channel: Security
+  system_cleared:
+    EventID: 104
+    Channel: System
+  condition: security_cleared or system_cleared
+falsepositives:
+  - Planned log maintenance or imaging by an administrator
+level: high

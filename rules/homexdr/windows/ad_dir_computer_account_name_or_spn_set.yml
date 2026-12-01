@@ -1,0 +1,39 @@
+title: Computer Account Renamed Or Given An SPN By A User
+id: 5d49a5a1-df55-4bc9-97b8-c8dc5439e393
+status: experimental
+description: |
+  A computer account was changed (event 4742) so that its SamAccountName no longer ends in
+  a dollar sign, which is the noPac (CVE-2021-42278) impersonation step, or a user account
+  (not a machine) set its ServicePrincipalNames or DnsHostName. Both are used to turn a
+  machine account created through the machine account quota into a way to impersonate a
+  domain controller or to get Kerberos tickets for another service. Check the account in
+  SubjectUserName and the computer in TargetUserName.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://msrc.microsoft.com/update-guide/vulnerability/CVE-2021-42278
+tags:
+  - attack.privilege-escalation
+  - attack.t1134.005
+  - attack.t1098
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4742
+  renamed:
+    SamAccountName|re: '^.{2,}[^$]$'
+  machine_subject:
+    SubjectUserName|endswith: '$'
+  spn_set:
+    ServicePrincipalNames|contains: '/'
+  host_set:
+    DnsHostName|contains: '.'
+  not_set:
+    - SamAccountName: '<value not set>'
+  condition: selection and not not_set and (renamed or ((spn_set or host_set) and not machine_subject))
+falsepositives:
+  - Administrators registering an SPN or DNS name by hand
+  - Cluster and appliance setup by a deploying account
+level: high

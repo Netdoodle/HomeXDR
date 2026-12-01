@@ -1,0 +1,32 @@
+title: Certificate Template Allows The Enrollee To Supply The Subject
+id: 49d0894d-5989-41c6-9e9a-6f382ea36f92
+status: experimental
+description: |
+  The msPKI-Certificate-Name-Flag of a certificate template was changed to include
+  ENROLLEE_SUPPLIES_SUBJECT (event 5136 on a pKICertificateTemplate). With that flag and a
+  client-authentication usage, any user allowed to enroll can ask for a certificate in the
+  name of a domain administrator (ESC1) and use it to sign in. Check the template in
+  ObjectDN, who may enroll and who changed it. Requests on the CA (events 4886 and 4887)
+  are not collected, so the abuse itself would not show here.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://posts.specterops.io/certified-pre-owned-d95910965cd2
+tags:
+  - attack.privilege-escalation
+  - attack.credential-access
+  - attack.t1649
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 5136
+    ObjectClass: pKICertificateTemplate
+    AttributeLDAPDisplayName: msPKI-Certificate-Name-Flag
+    OperationType: '%%14674'
+    AttributeValue|re: '^[0-9]*[13579]$'
+  condition: selection
+falsepositives:
+  - Creating a template for devices or web servers where the requester names the subject, such as a web server template
+level: high

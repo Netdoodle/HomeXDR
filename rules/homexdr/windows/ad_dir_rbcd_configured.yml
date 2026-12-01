@@ -1,0 +1,29 @@
+title: Resource-Based Constrained Delegation Configured On An Object
+id: 181cbeaa-cb5d-4c16-8802-ff236264fde7
+status: experimental
+description: |
+  msDS-AllowedToActOnBehalfOfOtherIdentity was written on a directory object (event 5136).
+  That attribute names which accounts may impersonate any user to the object's services.
+  Attackers with write access to a computer object set it to a machine account they control
+  and then request tickets as an administrator (RBCD takeover). Check the object in
+  ObjectDN, the writer in SubjectUserName and whether the delegation was set up on purpose.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1134/005/
+tags:
+  - attack.privilege-escalation
+  - attack.lateral-movement
+  - attack.t1134.005
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 5136
+    AttributeLDAPDisplayName: msDS-AllowedToActOnBehalfOfOtherIdentity
+    OperationType: '%%14674'
+  condition: selection
+falsepositives:
+  - Deliberate resource-based delegation, for example for web front ends or Azure AD Connect
+level: high

@@ -1,0 +1,67 @@
+title: Member Added To A Privileged Active Directory Group
+id: d576a6ab-0cc0-4735-b29c-90f325750efe
+status: experimental
+description: |
+  An account was added to a group that grants control of the domain or of a domain
+  controller (events 4728, 4732 and 4756), or removed from Protected Users (4729, 4733 and
+  4757). Matching uses the group's SID, the well-known RIDs -512 (Domain Admins), -518
+  (Schema Admins), -519 (Enterprise Admins), -520 (Group Policy Creator Owners), -526 and
+  -527 (Key Admins) and the built-in S-1-5-32 groups, so it works on domain controllers in
+  any language. DnsAdmins has no fixed SID and is matched by name. Check who made the change
+  (SubjectUserName), whether a ticket covers it, and what the new member did next. Adding
+  a member to a privileged group is the classic persistence step after a compromise.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://learn.microsoft.com/windows-server/identity/ad-ds/plan/security-best-practices/appendix-b--privileged-accounts-and-groups-in-active-directory
+tags:
+  - attack.persistence
+  - attack.privilege-escalation
+  - attack.t1098
+logsource:
+  product: windows
+  service: security
+detection:
+  add:
+    EventID:
+      - 4728
+      - 4732
+      - 4756
+  remove:
+    EventID:
+      - 4729
+      - 4733
+      - 4757
+    TargetSid|endswith: '-525'
+  privileged_sid:
+    TargetSid|endswith:
+      - '-512'
+      - '-518'
+      - '-519'
+      - '-520'
+      - '-526'
+      - '-527'
+  builtin_sid:
+    TargetSid:
+      - S-1-5-32-544
+      - S-1-5-32-548
+      - S-1-5-32-549
+      - S-1-5-32-550
+      - S-1-5-32-551
+  privileged_name:
+    TargetUserName:
+      - Domain Admins
+      - Enterprise Admins
+      - Schema Admins
+      - Administrators
+      - Account Operators
+      - Backup Operators
+      - Server Operators
+      - Print Operators
+      - DnsAdmins
+      - Group Policy Creator Owners
+  condition: (add and (privileged_sid or builtin_sid or privileged_name)) or remove
+falsepositives:
+  - Planned changes by domain administrators, new domain controller promotion and administrator onboarding or offboarding
+  - Protected Users removal during a documented troubleshooting window
+level: high

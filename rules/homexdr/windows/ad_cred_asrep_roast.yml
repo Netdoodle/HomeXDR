@@ -1,0 +1,28 @@
+title: Kerberos TGT Issued Without Pre-Authentication
+id: ea4d9a5d-d97f-41c6-a321-edfc667b55fb
+status: experimental
+description: |
+  A domain controller issued a ticket-granting ticket without pre-authentication (event
+  4768, PreAuthType 0). Only accounts with "Do not require Kerberos preauthentication" set
+  get this, and an attacker can ask for their tickets without knowing any password and
+  crack the reply offline (AS-REP roasting). Check the account, whether the flag is meant to
+  be set (it almost never is), and who asked. Remove the flag and reset the password.
+author: HomeXDR
+date: 2026-11-30
+references:
+  - https://attack.mitre.org/techniques/T1558/004/
+tags:
+  - attack.credential-access
+  - attack.t1558.004
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4768
+    PreAuthType: '0'
+    Status: '0x0'
+  condition: selection
+falsepositives:
+  - An old application or Unix realm client that needs the no-preauth setting
+level: medium
