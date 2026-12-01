@@ -100,8 +100,15 @@ in the DC's log, so a Sigma rule cannot catch it. Computer accounts and delegate
 tickets are skipped. "Hours a TGT lasts" should match the domain's maximum user ticket
 lifetime. False positives: a TGT issued by a domain controller without the agent (including
 one in a trusted domain), or an account whose logon name differs from its UPN prefix. It
-cannot see a forged ticket for an account that also got a real TGT in the window. Checked
-against a real forged ticket in the [AD test lab](ad-lab.md#results-from-a-test-run).
+cannot see a forged ticket for an account that also got a real TGT in the window.
+
+Nothing is reported until the domain controller's Kerberos events reach back further than
+the lookback window (10 hours by default), because a missing TGT could otherwise only mean
+the agent was not there yet. On a newly added domain controller the detector stays quiet
+for about that long, and tickets seen during that time are not reported afterwards. The
+[AD test lab](ad-lab.md#results-from-a-test-run) confirmed that a forged AES ticket shows
+up as a 4769 with no 4768; the alert itself has not yet been confirmed on a live domain
+controller.
 
 ## Limits on load
 
