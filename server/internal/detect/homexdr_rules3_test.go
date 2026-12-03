@@ -35,6 +35,10 @@ func TestShippedRulesNetwork(t *testing.T) {
 			Destination: &event.Endpoint{IP: dst, Port: dport},
 		}
 	}
+	out := func(ev *event.Event) *event.Event {
+		ev.Network.Direction = event.DirectionOutbound
+		return ev
+	}
 	dns := func(name string) *event.Event {
 		return &event.Event{
 			Host:  event.Host{OS: &event.OS{Platform: "linux"}},
@@ -72,6 +76,7 @@ func TestShippedRulesNetwork(t *testing.T) {
 		{"rdp inside", fw("pass", "tcp", "192.168.110.52", "192.168.120.15", 3389), ""},
 		{"rdp over tailscale", fw("pass", "tcp", "100.101.102.103", "192.168.120.15", 3389), ""},
 		{"udp 3389", fw("pass", "udp", "203.0.113.50", "192.168.120.15", 3389), ""},
+		{"smb out the wan to a private address, after nat", out(fw("pass", "tcp", "203.0.113.50", "10.99.2.22", 445)), ""},
 		{"smb out", fw("pass", "tcp", "192.168.110.52", "198.51.100.9", 445), smb},
 		{"smb out blocked", fw("block", "tcp", "192.168.110.52", "198.51.100.9", 445), ""},
 		{"smb to the nas", fw("pass", "tcp", "192.168.110.52", "192.168.120.10", 445), ""},

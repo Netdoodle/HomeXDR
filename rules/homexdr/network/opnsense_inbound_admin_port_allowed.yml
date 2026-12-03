@@ -55,7 +55,13 @@ detection:
       - '169.254.0.0/16'
       - 'fc00::/7'
       - 'fe80::/10'
+  filter_outbound:
+    # Outbound on the WAN, after NAT: our own public address to a private one, such as a
+    # work laptop reaching for its office network while off the VPN.
+    network.direction: 'outbound'
   condition: selection and not 1 of filter_*
 falsepositives:
+  - A device inside trying to reach a private network that is not here (a work laptop off its VPN) is
+    logged outbound on the WAN with our public address as the source; outbound records are skipped
   - A service you expose on purpose; add a filter for its address and port
 level: high
