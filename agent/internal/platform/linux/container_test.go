@@ -75,7 +75,102 @@ func newFakeHost(t *testing.T) *fakeHost {
 	dir := t.TempDir()
 	h := &fakeHost{t: t, proc: filepath.Join(dir, "proc"), data: filepath.Join(dir, "docker"), sock: filepath.Join(dir, "docker.sock")}
 	h.r = newContainerResolver(h.proc, h.data, h.sock)
+	// Every cgroup belongs to root unless a test says otherwise (userCgroups).
+	h.r.cgroupDir = func(_, p string) (string, bool) { return filepath.Join("/sys/fs/cgroup", p), true }
+	h.r.dirOwner = func(string) (uint32, bool) { return 0, true }
 	return h
+}
+
+// userCgroups makes the cgroups under prefix (a delegated subtree) belong to uid 1000.
+func (h *fakeHost) userCgroups(prefix string) {
+	h.r.dirOwner = func(d string) (uint32, bool) {
+		if d == prefix || strings.HasPrefix(d, prefix+"/") {
+			return 1000, true
+		}
+		return 0, true
+	}
+}
+
+// A user with a delegated cgroup subtree (systemd user session) can name a cgroup like
+// a container and move their processes into it. Only root-owned cgroups count.
+func TestContainerForgedCgroup(t *testing.T) {
+	const deleg = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service"
+	cases := []struct {
+		name, cgroup string
+		want         string // container ID, "" for the host
+	}{
+		{"real docker scope", "0::/system.slice/docker-" + cid1 + ".scope\n", cid1},
+		{"real lxc", "0::/lxc.payload.web01/init.scope\n", "web01"},
+		{"forged docker scope", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/docker-" + cid1 + ".scope\n", ""},
+		{"forged bare ID", "0::/user.slice/user-1000.slice/user@1000.service/docker/" + cid1 + "\n", ""},
+		{"forged lxc name", "0::/user.slice/user-1000.slice/user@1000.service/lxc.payload.web01\n", ""},
+		{"forged lxc v1", "4:memory:/user.slice/user-1000.slice/user@1000.service/lxc/web01\n", ""},
+		{"user subtree inside a real container", "0::/docker/" + cid2 + "/user@1000.service/x\n", cid2},
+	}
+	h := newFakeHost(t)
+	h.container(cid1, "sonarr", "binhex/arch-sonarr")
+	h.userCgroups(deleg)
+	for i, c := range cases {
+		pid := int64(700 + i)
+		h.process(pid, c.cgroup)
+		got := h.r.forProcess(&event.Process{PID: pid, EntityID: "f" + strconv.Itoa(i)})
+		switch {
+		case c.want == "" && got != nil:
+			t.Errorf("%s: attributed to %+v", c.name, got)
+		case c.want != "" && (got == nil || got.ID != c.want):
+			t.Errorf("%s: got %+v, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestContainerCgroupNotFound(t *testing.T) {
+	h := newFakeHost(t)
+	h.r.cgroupDir = func(string, string) (string, bool) { return "", false }
+	h.process(800, "0::/docker/"+cid1+"\n")
+	if c := h.r.forProcess(&event.Process{PID: 800, EntityID: "e800"}); c != nil {
+		t.Fatalf("no cgroup mount to check, still attributed: %+v", c)
+	}
+}
+
+func TestCgroupMounts(t *testing.T) {
+	const mi = `25 30 0:23 / /sys rw,nosuid shared:7 - sysfs sysfs rw
+33 25 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec shared:9 - cgroup2 cgroup2 rw,nsdelegate
+34 25 0:29 / /sys/fs/cgroup/cpu,cpuacct rw shared:10 - cgroup cgroup rw,cpu,cpuacct
+35 25 0:30 / /sys/fs/cgroup/systemd rw shared:11 - cgroup cgroup rw,xattr,name=systemd
+36 25 0:31 /docker /mnt/cg\040memory rw shared:12 - cgroup cgroup rw,memory
+`
+	m := parseCgroupMounts([]byte(mi))
+	cases := []struct {
+		ctrl, path, want string
+		ok               bool
+	}{
+		{"", "/system.slice/docker-x.scope", "/sys/fs/cgroup/system.slice/docker-x.scope", true},
+		{"cpu,cpuacct", "/docker/x", "/sys/fs/cgroup/cpu,cpuacct/docker/x", true},
+		{"name=systemd", "/docker/x", "/sys/fs/cgroup/systemd/docker/x", true},
+		{"memory", "/docker/x", "/mnt/cg memory/x", true},
+		{"memory", "/lxc/x", "", false}, // outside the mounted part
+		{"pids", "/docker/x", "", false},
+	}
+	for _, c := range cases {
+		got, ok := cgroupDirIn(m, c.ctrl, c.path)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%q %q: got %q %v", c.ctrl, c.path, got, ok)
+		}
+	}
+}
+
+func TestLstatOwner(t *testing.T) {
+	d := t.TempDir()
+	if uid, ok := lstatOwner(d); !ok || uid != uint32(os.Getuid()) {
+		t.Fatalf("got %d %v", uid, ok)
+	}
+	f := filepath.Join(d, "f")
+	if err := os.WriteFile(f, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lstatOwner(f); ok {
+		t.Fatal("a file is not a cgroup")
+	}
 }
 
 func (h *fakeHost) process(pid int64, cgroup string) {

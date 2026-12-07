@@ -5,6 +5,7 @@ package linux
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,36 +14,103 @@ import (
 	"github.com/Netdoodle/homexdr/shared/event"
 )
 
+// fakeProc stands in for /proc facts: the PIDs that are a trusted sshd, and the real
+// UID of each process (missing: root).
+type fakeProc struct {
+	sshd map[int64]bool
+	uid  map[int64]uint32
+}
+
+func (f fakeProc) facts(parent origin, pid int64, comm string, args ...string) procFacts {
+	return factsOf(parent, pid, comm, f.uid[pid], true, func() []string { return args })
+}
+
+// stubTrust replaces the /proc-backed checks for the test: sshdTrusted answers from
+// fp.sshd, and maintenance scripts are root-owned when they start with /usr/local/emhttp.
+func stubTrust(t *testing.T, fp fakeProc) {
+	t.Helper()
+	oldSSHD, oldRoot := sshdTrusted, scriptRootOwned
+	sshdTrusted = func(pid int64, comm string, uid uint32, hasCreds bool) bool {
+		return isSSHD(comm) && fp.sshd[pid] && hasCreds && uid == 0
+	}
+	scriptRootOwned = func(p string) bool { return strings.HasPrefix(p, "/usr/local/emhttp/") }
+	t.Cleanup(func() { sshdTrusted, scriptRootOwned = oldSSHD, oldRoot })
+}
+
 func TestLineageSSHSession(t *testing.T) {
-	// OpenSSH 9.8+: listener sshd -> sshd-session (logs Accepted) -> forked sshd-session -> bash -> sed
-	listener := combine(origin{}, true, 900, "sshd", []string{"/usr/sbin/sshd"})
+	fp := fakeProc{sshd: map[int64]bool{900: true, 1000: true}, uid: map[int64]uint32{1001: 1000, 1002: 1000, 1003: 1000}}
+	stubTrust(t, fp)
+	// OpenSSH 9.8+: listener sshd -> sshd-session (root, logs Accepted) -> forked
+	// sshd-session (the user's) -> bash -> sed
+	listener := combine(origin{}, true, 900, fp.facts(origin{}, 900, "sshd", "/usr/sbin/sshd"))
 	if listener.sshSession != 0 || !listener.sshd {
 		t.Fatalf("listener = %+v", listener)
 	}
-	session := combine(listener, true, 1000, "sshd-session", []string{"sshd-session: root [priv]"})
-	child := combine(session, true, 1001, "sshd-session", []string{"sshd-session: root@notty"})
-	bash := combine(child, true, 1002, "bash", []string{"bash", "-c", "x"})
-	sed := combine(bash, true, 1003, "sed", []string{"sed", "-i", "s/a/b/", "/etc/x"})
+	session := combine(listener, true, 1000, fp.facts(listener, 1000, "sshd-session", "sshd-session: root [priv]"))
+	child := combine(session, true, 1001, fp.facts(session, 1001, "sshd-session", "sshd-session: alice@notty"))
+	bash := combine(child, true, 1002, fp.facts(child, 1002, "bash", "bash", "-c", "x"))
+	sed := combine(bash, true, 1003, fp.facts(bash, 1003, "sed", "sed", "-i", "s/a/b/", "/etc/x"))
 	if session.sshSession != 1000 || child.sshSession != 1000 || sed.sshSession != 1000 {
 		t.Fatalf("session %+v child %+v sed %+v", session, child, sed)
 	}
 	// A process outside any session.
-	if o := combine(origin{}, true, 50, "cron", nil); o.sshSession != 0 {
+	if o := combine(origin{}, true, 50, fp.facts(origin{}, 50, "cron")); o.sshSession != 0 {
 		t.Fatalf("cron = %+v", o)
 	}
 	// An sshd whose parent is unknown is not taken for a session.
-	if o := combine(origin{}, false, 77, "sshd", nil); o.sshSession != 0 {
+	if o := combine(origin{}, false, 77, procFacts{sshd: true}); o.sshSession != 0 {
 		t.Fatalf("orphan sshd = %+v", o)
 	}
 }
 
+// Forge attempts: a user names their own processes like sshd's, or puts a maintenance
+// path in their arguments. None of them may produce a label.
+func TestLineageForgery(t *testing.T) {
+	fp := fakeProc{
+		sshd: map[int64]bool{900: true}, // the real listener
+		uid:  map[int64]uint32{2000: 1000, 2001: 1000, 2002: 1000, 2100: 1000, 2101: 1000, 2200: 1000, 2300: 1000},
+	}
+	stubTrust(t, fp)
+	cron := origin{}
+	listener := combine(origin{}, true, 900, fp.facts(origin{}, 900, "sshd"))
+	cases := []struct {
+		name    string
+		parent  origin
+		pid     int64
+		comm    string
+		args    []string
+		session bool
+		maint   string
+	}{
+		{"user program named sshd", cron, 2000, "sshd", []string{"/home/alice/sshd"}, false, ""},
+		{"user program named sshd-session", cron, 2001, "sshd-session", []string{"sshd-session: root [priv]"}, false, ""},
+		{"child of a fake listener", combine(cron, true, 2000, fp.facts(cron, 2000, "sshd")), 2002, "sshd-session", nil, false, ""},
+		{"user's own sshd under the real listener", listener, 2100, "sshd", []string{"/usr/sbin/sshd", "-D", "-p", "2222"}, false, ""},
+		{"argv naming the update script", cron, 2101, "bash", []string{"bash", "-c", "echo /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/x"}, false, ""},
+		{"user running the real script", cron, 2200, "php", []string{"/usr/bin/php", "/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php"}, false, ""},
+		{"root running a copy elsewhere", cron, 2400, "php", []string{"/usr/bin/php", "/tmp/plugins/appdata.backup/backup.php"}, false, ""},
+		{"root, path with dot-dot", cron, 2401, "php", []string{"/usr/bin/php", "/usr/local/emhttp/plugins/appdata.backup/../../../../tmp/x"}, false, ""},
+		{"root, script after many arguments", cron, 2402, "php", []string{"/usr/bin/php", "-d", "x=1", "-q", "/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php"}, false, ""},
+		{"root running the real script", cron, 2500, "php", []string{"/usr/bin/php", "-q", "/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php"}, false, "appdata-backup"},
+		{"root via shebang", cron, 2501, "update_container", []string{"/bin/bash", "/usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container", "frigate"}, false, "docker-update"},
+	}
+	for _, c := range cases {
+		o := combine(c.parent, true, c.pid, fp.facts(c.parent, c.pid, c.comm, c.args...))
+		if (o.sshSession != 0) != c.session || o.maintenance != c.maint {
+			t.Errorf("%s: %+v", c.name, o)
+		}
+	}
+}
+
 func TestLineageMaintenance(t *testing.T) {
-	php := combine(origin{}, true, 10, "php", []string{"/usr/bin/php", "/usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container", "frigate"})
-	grep := combine(php, true, 11, "grep", []string{"grep", "x", "/boot/config/plugins/dockerMan/templates-user/my-frigate.xml"})
+	fp := fakeProc{uid: map[int64]uint32{}}
+	stubTrust(t, fp)
+	php := combine(origin{}, true, 10, fp.facts(origin{}, 10, "php", "/usr/bin/php", "/usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container", "frigate"))
+	grep := combine(php, true, 11, fp.facts(php, 11, "grep", "grep", "x", "/boot/config/plugins/dockerMan/templates-user/my-frigate.xml"))
 	if grep.maintenance != "docker-update" {
 		t.Fatalf("grep = %+v", grep)
 	}
-	bk := combine(origin{}, true, 20, "php", []string{"php", "/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php"})
+	bk := combine(origin{}, true, 20, fp.facts(origin{}, 20, "php", "php", "/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php"))
 	if bk.maintenance != "appdata-backup" {
 		t.Fatalf("backup = %+v", bk)
 	}
@@ -60,6 +128,7 @@ func TestSSHKeyFromLogs(t *testing.T) {
 	old := sshLogFiles
 	sshLogFiles = []string{filepath.Join(dir, "missing"), f}
 	defer func() { sshLogFiles = old }()
+	trustLogFiles(t)
 
 	r := &sshLoginRegistry{m: map[int64]sshLogin{}, miss: map[int64]time.Time{}}
 	if k := r.lookup(3078858, true); k != "SHA256:WaETwa68OJhBShgClfIkGSkFhB7ppvxZJJ03HcZ4zoI" {
@@ -94,7 +163,19 @@ func keyWaitSetup(t *testing.T) string {
 	sessionStart = func(int64) time.Time { return time.Now().Add(-time.Second) }
 	sshLogins = &sshLoginRegistry{m: map[int64]sshLogin{}, miss: map[int64]time.Time{}}
 	t.Cleanup(func() { sshLogFiles, sessionStart, sshLogins = oldFiles, oldStart, oldReg })
+	trustLogFiles(t)
 	return f
+}
+
+// trustLogFiles reads the log files from the log files (not journald), and takes the
+// test's own files, which are not root's when the test does not run as root, for
+// root's.
+func trustLogFiles(t *testing.T) {
+	t.Helper()
+	oldTrusted, oldJournal := logFileTrusted, useJournal
+	logFileTrusted = func(os.FileInfo) bool { return true }
+	useJournal = func() bool { return false }
+	t.Cleanup(func() { logFileTrusted, useJournal = oldTrusted, oldJournal })
 }
 
 func appendLine(t *testing.T, path, line string) {
@@ -134,7 +215,7 @@ func TestKeyWaitLateLoginLine(t *testing.T) {
 		t.Fatalf("emitted before the login line: %+v", e.Labels)
 	case <-time.After(250 * time.Millisecond):
 	}
-	appendLine(t, logf, "Nov 14 08:00:01 NAS01 sshd-session[4242]: Accepted publickey for root from 192.168.110.52 port 50000 ssh2: ED25519 "+fp)
+	appendLine(t, logf, stampNow()+" NAS01 sshd-session[4242]: Accepted publickey for root from 192.168.110.52 port 50000 ssh2: ED25519 "+fp)
 	for range evs {
 		select {
 		case e := <-got:
@@ -162,8 +243,8 @@ func TestKeyWaitLateLoginLine(t *testing.T) {
 func TestKeyWaitIgnoresPreauthLine(t *testing.T) {
 	logf := keyWaitSetup(t)
 	const fp = "SHA256:WaETwa68OJhBShgClfIkGSkFhB7ppvxZJJ03HcZ4zoI"
-	appendLine(t, logf, "Nov 14 02:57:57 NAS01 sshd-session[735599]: Accepted key ED25519 "+fp+" found at /root/.ssh/authorized_keys:1")
-	appendLine(t, logf, "Nov 14 02:57:57 NAS01 sshd-session[735599]: Postponed publickey for root from 192.168.110.52 port 21680 ssh2 [preauth]")
+	appendLine(t, logf, stampNow()+" NAS01 sshd-session[735599]: Accepted key ED25519 "+fp+" found at /root/.ssh/authorized_keys:1")
+	appendLine(t, logf, stampNow()+" NAS01 sshd-session[735599]: Postponed publickey for root from 192.168.110.52 port 21680 ssh2 [preauth]")
 	if k, found := scanLoginInLogs(735599, keyWaitTail); found {
 		t.Fatalf("pre-auth line taken as the login: key %q", k)
 	}
@@ -177,8 +258,8 @@ func TestKeyWaitIgnoresPreauthLine(t *testing.T) {
 	got := make(chan *event.Event, 1)
 	keyWaiter{out: platform.EmitterFunc(func(e *event.Event) { got <- e }), sess: 735599, slots: make(chan struct{}, 1)}.Emit(sshEvent("bash", "735599"))
 	time.Sleep(2 * keyWaitStep)
-	appendLine(t, logf, "Nov 14 02:57:57 NAS01 sshd-session[735599]: Accepted key ED25519 "+fp+" found at /root/.ssh/authorized_keys:1")
-	appendLine(t, logf, "Nov 14 02:57:57 NAS01 sshd-session[735599]: Accepted publickey for root from 192.168.110.52 port 21680 ssh2: ED25519 "+fp)
+	appendLine(t, logf, stampNow()+" NAS01 sshd-session[735599]: Accepted key ED25519 "+fp+" found at /root/.ssh/authorized_keys:1")
+	appendLine(t, logf, stampNow()+" NAS01 sshd-session[735599]: Accepted publickey for root from 192.168.110.52 port 21680 ssh2: ED25519 "+fp)
 	select {
 	case e := <-got:
 		if e.Labels["ssh_key"] != fp {

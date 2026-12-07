@@ -221,6 +221,31 @@ func TestUnifiedLogAuth(t *testing.T) {
 	}
 }
 
+// The log stream predicate matches process names, which a user's program can share:
+// only the system's own sshd, sudo and su are read.
+func TestUnifiedLogAuthForged(t *testing.T) {
+	rec := func(image string) string {
+		return `{"eventMessage":"Accepted publickey for root from 192.0.2.20 port 51234 ssh2: ED25519 SHA256:WaETwa68OJhBShgClfIkGSkFhB7ppvxZJJ03HcZ4zoI","eventType":"logEvent","processImagePath":"` + image + `","processID":900,"timestamp":"2026-11-12 10:00:00.123456-0600"}`
+	}
+	cases := map[string]bool{
+		"/usr/sbin/sshd":              true,
+		"/usr/libexec/sshd-session":   true,
+		"/usr/bin/sudo":               true,
+		"/Users/alice/sshd":           false,
+		"/tmp/sshd-session":           false,
+		"/opt/homebrew/sbin/sshd":     false,
+		"/usr/libexec/x/sshd-session": false,
+		"/usr/libexec/../../tmp/sshd": false,
+		"sshd":                        false,
+		"":                            false,
+	}
+	for image, want := range cases {
+		if _, ok := parseUnifiedLogLine([]byte(rec(image))); ok != want {
+			t.Errorf("%q: accepted = %v", image, ok)
+		}
+	}
+}
+
 func TestLsof(t *testing.T) {
 	out := "p501\ncGoogle Chrome Helper\nu501\nf23\nPTCP\nn192.168.1.20:51515->142.250.72.14:443\nTST=ESTABLISHED\n" +
 		"f24\nPUDP\nn*:5353\n" +

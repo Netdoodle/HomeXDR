@@ -3,6 +3,8 @@
 package windows
 
 import (
+	"errors"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,11 +12,18 @@ import (
 	"time"
 
 	"github.com/Netdoodle/homexdr/shared/event"
+	"golang.org/x/sys/windows"
 )
 
-// Lineage labels, as on Linux: ssh_session is the PID of the per-connection sshd.exe
-// ("sshd.exe -R") a process descends from, which is the PID OpenSSH logs "Accepted ..."
-// under; ssh_key is the key that session used.
+// Lineage labels, as on Linux: ssh_session is the PID of the per-connection sshd
+// process ("sshd.exe -R", or sshd-session.exe from OpenSSH 9.8) a process descends from,
+// which is the PID OpenSSH logs "Accepted ..." under; ssh_key is the key that session
+// used.
+//
+// The labels feed alert suppression, so an image name is not enough: any user can run a
+// program called sshd.exe. sshd counts only when it runs from the OpenSSH folder of
+// Windows (System32\OpenSSH) or of the installer (Program Files\OpenSSH), which only
+// administrators can change, and not as an ordinary user.
 
 type origin struct {
 	known      bool
@@ -22,14 +31,61 @@ type origin struct {
 	sshSession int64
 }
 
-func isSSHD(name string) bool { return strings.EqualFold(name, "sshd.exe") }
+// isSSHD reports OpenSSH's server process names.
+func isSSHD(name string) bool {
+	return strings.EqualFold(name, "sshd.exe") || strings.EqualFold(name, "sshd-session.exe") || strings.EqualFold(name, "sshd-auth.exe")
+}
 
-func combine(parent origin, pid int64, name string) origin {
+// sshdDirs are the folders OpenSSH's server is trusted in: the Windows feature and the
+// MSI install. A variable for tests.
+var sshdDirs = sync.OnceValue(func() []string {
+	return []string{
+		filepath.Join(knownFolder(windows.FOLDERID_System, "", filepath.Join(knownFolder(windows.FOLDERID_Windows, "SystemRoot", `C:\Windows`), "System32")), "OpenSSH"),
+		filepath.Join(knownFolder(windows.FOLDERID_ProgramFiles, "ProgramFiles", `C:\Program Files`), "OpenSSH"),
+	}
+})
+
+// sshdImage reports an executable path that is OpenSSH's server in a trusted folder.
+func sshdImage(exe string) bool {
+	exe = strings.TrimPrefix(exe, `\\?\`)
+	if exe == "" || !isSSHD(filepath.Base(exe)) {
+		return false
+	}
+	dir := filepath.Clean(filepath.Dir(exe))
+	for _, d := range sshdDirs() {
+		if strings.EqualFold(dir, filepath.Clean(d)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ordinaryUser reports a process user that is known and is not LocalSystem: sshd's
+// listener and per-connection process run as SYSTEM. An unknown user does not decide.
+func ordinaryUser(u *event.User) bool {
+	switch {
+	case u == nil:
+		return false
+	case u.ID != "":
+		return u.ID != "S-1-5-18"
+	case u.Name != "":
+		return !strings.EqualFold(u.Name, "SYSTEM") && !strings.HasSuffix(u.Name, "$")
+	}
+	return false
+}
+
+// sshdTrusted reports one of OpenSSH's server processes: the right name, in a folder
+// only administrators can change, not running as an ordinary user.
+func sshdTrusted(e *procEntry) bool {
+	return e != nil && sshdImage(e.Executable) && !ordinaryUser(e.User)
+}
+
+func combine(parent origin, pid int64, sshd bool) origin {
 	o := origin{known: true, sshSession: parent.sshSession}
-	if isSSHD(name) {
+	if sshd {
 		o.sshd = true
 		if parent.known && parent.sshd && parent.sshSession == 0 {
-			o.sshSession = pid // the first sshd.exe below the service: the session
+			o.sshSession = pid // the first sshd below the service: the session
 		}
 	}
 	return o
@@ -55,7 +111,7 @@ func (m *procMapper) originOf(e *procEntry, depth int) origin {
 			parent = m.originOf(p, depth+1)
 		}
 	}
-	o = combine(parent, e.PID, e.Name)
+	o = combine(parent, e.PID, sshdTrusted(e))
 	m.lineMu.Lock()
 	if len(m.origins) > procTableMax {
 		m.origins = map[string]origin{}
@@ -97,7 +153,7 @@ func (m *procMapper) labelLineage(ev *event.Event) {
 	}
 	ev.Labels["ssh_session"] = strconv.FormatInt(o.sshSession, 10)
 	k := sshLogins.lookup(o.sshSession, false)
-	if k == "" && !o.sshd && !sshLogins.known(o.sshSession) {
+	if k == "" && !isSSHD(e.Name) && !sshLogins.known(o.sshSession) {
 		// OpenSSH's record reaches its channel up to a second or so after it is logged, and
 		// a session's first command starts sooner. For a session that just began, wait for
 		// it once; the answer is then cached for the rest of the session.
@@ -218,7 +274,29 @@ func mapOpenSSH(e *event.Event, r *Record) {
 		e.Data["ssh_key_type"] = k[1]
 		e.Labels = map[string]string{"ssh_key": key}
 	}
-	if r.ProcessID != 0 {
-		sshLogins.note(int64(r.ProcessID), key)
+	if r.ProcessID == 0 {
+		return
 	}
+	// Windows records which process wrote the record; the writer cannot choose it. A
+	// record from a process that is not OpenSSH's server loses its key; one from a
+	// process that has gone cannot be checked, keeps it, and is not remembered, so it
+	// cannot label a later session that gets the same PID.
+	switch sshd, alive := openSSHSender(r.ProcessID); {
+	case sshd:
+		sshLogins.note(int64(r.ProcessID), key)
+	case alive:
+		e.Labels = nil
+	}
+}
+
+// openSSHSender reports whether process pid is OpenSSH's server (sshdImage, running as
+// SYSTEM), and whether it still runs. A variable for tests.
+var openSSHSender = func(pid uint32) (sshd, alive bool) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false, !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+	}
+	defer windows.CloseHandle(h)
+	sid := processUserSID(h)
+	return sshdImage(processImagePath(h)) && (sid == "" || sid == "S-1-5-18"), true
 }

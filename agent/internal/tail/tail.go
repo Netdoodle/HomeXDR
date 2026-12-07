@@ -1,5 +1,10 @@
 // Package tail follows log files by glob, line by line, surviving rotation (rename and
 // re-create, or copy-truncate) and agent restarts (offsets are persisted).
+//
+// Files are opened with safefile.Open: a symbolic link, junction or hard link that a user
+// other than root (or an administrator) could have put in the path is not followed, so
+// a tailed folder a user can write cannot redirect the agent to another file. Such a
+// path is reported to OnRefused and skipped.
 package tail
 
 import (
@@ -14,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Netdoodle/homexdr/agent/internal/fsutil"
+	"github.com/Netdoodle/homexdr/agent/internal/safefile"
 )
 
 // MaxLine caps one line; the rest of a longer line is discarded.
@@ -95,6 +101,12 @@ type Tailer struct {
 	FromStart bool
 	Offsets   *Offsets
 	Log       *slog.Logger
+	// OnRefused is told about a matching path that was not opened because a link in it
+	// could have been made by a user (safefile.ErrLink), once until the path opens
+	// again, and then with a nil error. By default refusals are logged as warnings.
+	OnRefused func(path string, err error)
+
+	refused map[string]bool
 }
 
 type file struct {
@@ -183,9 +195,18 @@ func (t *Tailer) save(f *file) {
 // open starts following p. Without a saved offset for the same file it starts at the end
 // (atEnd) or the beginning.
 func (t *Tailer) open(p string, atEnd bool) *file {
-	fh, err := os.Open(p)
+	fh, err := safefile.Open(p)
 	if err != nil {
+		if errors.Is(err, safefile.ErrLink) {
+			t.refuse(p, err)
+		}
 		return nil
+	}
+	if t.refused[p] {
+		delete(t.refused, p)
+		if t.OnRefused != nil {
+			t.OnRefused(p, nil)
+		}
 	}
 	fi, err := fh.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
@@ -205,6 +226,22 @@ func (t *Tailer) open(p string, atEnd bool) *file {
 	}
 	f.readPos = f.off
 	return f
+}
+
+// refuse reports a path not opened because of a link, once until it opens again.
+func (t *Tailer) refuse(p string, err error) {
+	if t.refused[p] {
+		return
+	}
+	if t.refused == nil {
+		t.refused = map[string]bool{}
+	}
+	t.refused[p] = true
+	if t.OnRefused != nil {
+		t.OnRefused(p, err)
+		return
+	}
+	t.Log.Warn("tail: not following a linked file", "path", p, "err", err)
 }
 
 // step reads new lines and handles rotation. It returns false when the file is gone.

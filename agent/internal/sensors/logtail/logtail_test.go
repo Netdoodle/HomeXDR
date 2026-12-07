@@ -1,11 +1,32 @@
 package logtail
 
 import (
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Netdoodle/homexdr/agent/internal/safefile"
 	"github.com/Netdoodle/homexdr/shared/api"
 )
+
+func TestStatusReportsLinkedFiles(t *testing.T) {
+	s := New(nil, t.TempDir(), slog.New(slog.DiscardHandler))
+	if st := s.Status(); st.State != api.SensorRunning || st.Error != "" {
+		t.Fatalf("fresh: %+v", st)
+	}
+	s.noteRefused("/srv/app/logs/a.log", &safefile.LinkError{Path: "/srv/app/logs/a.log", At: "/srv/app/logs/a.log", Kind: "symbolic link"})
+	s.noteRefused("/srv/app/logs/b.log", &safefile.LinkError{Path: "/srv/app/logs/b.log", At: "/srv/app/logs/b.log", Kind: "hard link"})
+	st := s.Status()
+	if st.State != api.SensorDegraded || !strings.Contains(st.Error, "a.log: not read: symbolic link") || !strings.Contains(st.Error, "1 more") {
+		t.Fatalf("refused: %+v", st)
+	}
+	s.noteRefused("/srv/app/logs/a.log", nil)
+	s.noteRefused("/srv/app/logs/b.log", nil)
+	if st := s.Status(); st.State != api.SensorRunning || st.Error != "" {
+		t.Fatalf("followed again: %+v", st)
+	}
+}
 
 func TestParseSyslog(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 0, 0, 0, time.Local)

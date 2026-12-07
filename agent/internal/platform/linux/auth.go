@@ -64,11 +64,11 @@ func (s *authSensor) Run(ctx context.Context, out platform.Emitter) error {
 	}
 	var files []string
 	for _, f := range authLogFiles {
-		if _, err := os.Stat(f); err == nil {
+		if s.logFileOK(f) {
 			files = append(files, f)
 		}
 	}
-	if fi, err := os.Stat("/var/log/syslog"); err == nil && fi.Size() > 0 && !anyNonEmpty(files) {
+	if fi, err := os.Stat("/var/log/syslog"); err == nil && fi.Size() > 0 && !anyNonEmpty(files) && s.logFileOK("/var/log/syslog") {
 		// Unraid and some minimal systems log sshd, sudo and su to syslog only (Unraid
 		// keeps an empty /var/log/secure). parseAuth ignores the other programs' lines.
 		files = append(files, "/var/log/syslog")
@@ -93,10 +93,24 @@ func (s *authSensor) Run(ctx context.Context, out platform.Emitter) error {
 			ts = time.Now()
 		}
 		if e := parseAuth(authMsg{App: p.App, PID: p.PID, Msg: p.Message, Time: ts.UTC()}); e != nil {
-			noteSSHLogin(e)
+			acceptLogin(e, true, false)
 			out.Emit(e)
 		}
 	})
+}
+
+// logFileOK reports an auth log file that exists and that only root (or syslog) can
+// write; another is skipped with a warning.
+func (s *authSensor) logFileOK(path string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if !logFileTrusted(fi) {
+		s.env.Log.Warn("auth sensor: not reading a log file users other than root can write, or a link", "path", path)
+		return false
+	}
+	return true
 }
 
 // journalEntry is the subset of `journalctl -o json` fields we read.
@@ -105,8 +119,39 @@ type journalEntry struct {
 	Identifier string          `json:"SYSLOG_IDENTIFIER"`
 	PID        string          `json:"_PID"`
 	UID        string          `json:"_UID"`
+	Exe        string          `json:"_EXE"`
 	Realtime   string          `json:"__REALTIME_TIMESTAMP"`
 	Cursor     string          `json:"__CURSOR"`
+}
+
+// Fields starting with an underscore (_PID, _UID, _EXE) are added by journald from the
+// sender's credentials; a client cannot set them. SYSLOG_IDENTIFIER and MESSAGE are the
+// sender's own text ("logger -t sshd" sets the identifier to sshd).
+
+// journalRecord is one parsed journal entry.
+type journalRecord struct {
+	msg    authMsg
+	cursor string
+	// sshd: journald says the sender runs as root from a root-owned sshd program.
+	sshd bool
+}
+
+func parseJournalEntry(line []byte) (journalRecord, bool) {
+	var j journalEntry
+	if json.Unmarshal(line, &j) != nil {
+		return journalRecord{}, false
+	}
+	m := authMsg{App: j.Identifier, Msg: journalString(j.Message)}
+	m.PID, _ = strconv.ParseInt(j.PID, 10, 64)
+	if us, err := strconv.ParseInt(j.Realtime, 10, 64); err == nil {
+		m.Time = time.UnixMicro(us).UTC()
+	}
+	if j.UID != "" {
+		if uid, err := strconv.ParseUint(j.UID, 10, 32); err == nil {
+			m.Actor = users.name(uint32(uid))
+		}
+	}
+	return journalRecord{msg: m, cursor: j.Cursor, sshd: j.UID == "0" && sshdProgram(j.Exe)}, true
 }
 
 // journalString decodes MESSAGE, which journald exports as a JSON string, or as an array
@@ -128,21 +173,8 @@ func journalString(raw json.RawMessage) string {
 }
 
 func parseJournalLine(line []byte) (authMsg, string, bool) {
-	var j journalEntry
-	if json.Unmarshal(line, &j) != nil {
-		return authMsg{}, "", false
-	}
-	m := authMsg{App: j.Identifier, Msg: journalString(j.Message)}
-	m.PID, _ = strconv.ParseInt(j.PID, 10, 64)
-	if us, err := strconv.ParseInt(j.Realtime, 10, 64); err == nil {
-		m.Time = time.UnixMicro(us).UTC()
-	}
-	if j.UID != "" {
-		if uid, err := strconv.ParseUint(j.UID, 10, 32); err == nil {
-			m.Actor = users.name(uint32(uid))
-		}
-	}
-	return m, j.Cursor, true
+	r, ok := parseJournalEntry(line)
+	return r.msg, r.cursor, ok
 }
 
 func (s *authSensor) runJournal(ctx context.Context, journalctl string, out platform.Emitter) error {
@@ -187,6 +219,8 @@ func (s *authSensor) follow(ctx context.Context, journalctl string, args []strin
 		return err
 	}
 	s.env.Log.Info("auth sensor running", "source", "journald")
+	authJournalLive.Store(true)
+	defer authJournalLive.Store(false)
 	// journalctl --follow never exits by itself: stop it whenever this loop ends.
 	defer func() { _ = cmd.Process.Kill() }()
 	br := bufio.NewReaderSize(stdout, 256<<10)
@@ -206,13 +240,13 @@ func (s *authSensor) follow(ctx context.Context, journalctl string, args []strin
 		if tooLong {
 			continue // an entry a user can make as large as they like; the sensor goes on
 		}
-		m, c, ok := parseJournalLine(line)
+		rec, ok := parseJournalEntry(line)
 		if !ok {
 			continue
 		}
-		cursor = c
-		if e := parseAuth(m); e != nil {
-			noteSSHLogin(e)
+		cursor = rec.cursor
+		if e := parseAuth(rec.msg); e != nil {
+			acceptLogin(e, false, rec.sshd)
 			out.Emit(e)
 		}
 		if time.Since(lastSave) > 5*time.Second {
