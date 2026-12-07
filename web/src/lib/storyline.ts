@@ -103,8 +103,12 @@ export interface GraphItem {
   members?: StorylineNode[]
   /** a group of a parent's other children (not one name) */
   others?: boolean
-  /** the "+" item under an open branch: shows the next page of its children */
-  pager?: { parent: string; remaining: number }
+  /**
+   * The "+" item under an open branch or an opened group: shows the next page. `key` is
+   * what a click pages (the branch's process or the group's id), `parent` the process it
+   * hangs under, `remaining` how many are not shown yet.
+   */
+  pager?: { key: string; parent: string; remaining: number }
 }
 
 export function groupId(parent: string, name: string): string {
@@ -115,12 +119,50 @@ export function othersId(parent: string): string {
   return `others:${parent}`
 }
 
-export function pagerId(parent: string): string {
-  return `page:${parent}`
+/** The id of the "+" item that pages an open branch (a process id) or an opened group. */
+export function pagerId(key: string): string {
+  return `page:${key}`
 }
 
-/** An open branch with more quiet children than this shows this many at a time. */
+/** An open branch or opened group with more quiet children shows this many at a time. */
 export const PAGE_SIZE = 5
+
+/** How many quiet children (or group members) `key` shows: one page plus one per "+" click. */
+export function pageLimit(more: ReadonlyMap<string, number> | undefined, key: string): number {
+  return PAGE_SIZE + (more?.get(key) ?? 0)
+}
+
+/** A single item left over would only swap for the "+" item, so it is shown instead. */
+function needsPager(total: number, limit: number): boolean {
+  return total - limit >= 2
+}
+
+function startMs(n: StorylineNode | undefined): number {
+  const t = n?.start ? Date.parse(n.start) : NaN
+  return Number.isNaN(t) ? Infinity : t
+}
+
+/**
+ * Orders the children of one process: the ones that matter (`first`: on an alert or focus
+ * path, or linked by a cross-process event) before the rest, then by start time (unknown
+ * last), then in the order given.
+ */
+export function orderChildren(ids: readonly string[], byId: ReadonlyMap<string, StorylineNode>, first: (id: string) => boolean): string[] {
+  return ids
+    .map((id, i) => ({ id, i, f: first(id) ? 0 : 1, t: startMs(byId.get(id)) }))
+    .sort((a, b) => a.f - b.f || (a.t === b.t ? 0 : a.t < b.t ? -1 : 1) || a.i - b.i)
+    .map((x) => x.id)
+}
+
+/** The "+" item for `key`, drawn from `like` (the parent or a hidden member). */
+export function pagerItem(key: string, parent: string, remaining: number, like: StorylineNode): GraphItem {
+  const id = pagerId(key)
+  return {
+    id,
+    node: { ...like, entity_id: id, alert_count: 0, max_severity: '', focus: false, root: false, context: false, outside: false, more: false, tactics: [] },
+    pager: { key, parent, remaining },
+  }
+}
 
 /** An open process shows at most this many children before the quiet ones fold away. */
 export const MAX_CHILDREN = 6
@@ -147,15 +189,18 @@ export function importantNodes(data: Pick<Storyline, 'nodes' | 'edges'>): Set<st
  *   item;
  * - more than GROUP_THRESHOLD remaining siblings sharing a name (and a parent) become one
  *   item. Only leaf processes without alerts that are not the focus or root are grouped.
- * Groups listed in `expanded` are left as individual nodes. `sameName` false skips the
- * same-name groups: with paging on, a "+" item already caps each branch, and grouping
- * would fold the children a click just revealed back into one node.
+ * A group listed in `expanded` opens a page at a time: its first PAGE_SIZE members by
+ * start time (plus `more` for its id) are shown, and the rest sit behind a "+" item placed
+ * after them. `sameName` false skips the same-name groups: with branch paging on, a "+"
+ * item already caps each branch, and grouping would fold the children a click just
+ * revealed back into one node.
  */
 export function groupSiblings(
   data: GraphData,
   expanded: ReadonlySet<string> = new Set(),
   keep?: ReadonlySet<string>,
   sameName = true,
+  more?: ReadonlyMap<string, number>,
 ): { items: GraphItem[]; edges: StorylineEdge[] } {
   const hasOut = new Set(data.edges.map((e) => e.from))
   const crossIn = new Set(data.edges.filter((e) => e.kind !== 'parent').map((e) => e.to))
@@ -163,6 +208,30 @@ export function groupSiblings(
   const memberOf = new Map<string, string>()
   const groups = new Map<string, StorylineNode[]>()
   const others = new Set<string>()
+  // Members of opened groups (never grouped again); for each paged group, the items that
+  // stand in for it (shown members by start time, then its "+" item), placed where its
+  // first member was; and which paged group each member belongs to.
+  const opened = new Set<string>()
+  const pagers = new Map<string, GraphItem[]>()
+  const pageOf = new Map<string, string>()
+
+  const fold = (key: string, parent: string, list: StorylineNode[], isOthers: boolean) => {
+    if (!expanded.has(key)) {
+      groups.set(key, list)
+      if (isOthers) others.add(key)
+      for (const m of list) memberOf.set(m.entity_id, key)
+      return
+    }
+    for (const m of list) opened.add(m.entity_id)
+    const ordered = orderChildren(list.map((n) => n.entity_id), byId, () => false).map((id) => byId.get(id) as StorylineNode)
+    const limit = pageLimit(more, key)
+    if (!needsPager(ordered.length, limit)) return
+    const rest = ordered.slice(limit)
+    const item = pagerItem(key, parent, rest.length, rest[0])
+    pagers.set(item.id, [...ordered.slice(0, limit).map((m) => ({ id: m.entity_id, node: m })), item])
+    for (const m of ordered) pageOf.set(m.entity_id, item.id)
+    for (const m of rest) memberOf.set(m.entity_id, item.id)
+  }
 
   if (keep) {
     const kidsOf = new Map<string, StorylineNode[]>()
@@ -175,41 +244,41 @@ export function groupSiblings(
       } else kidsOf.set(e.from, [n])
     }
     for (const [parent, list] of kidsOf) {
-      const key = othersId(parent)
-      if (list.length <= MAX_CHILDREN || expanded.has(key)) continue
-      const quiet = list.filter((n) => !keep.has(n.entity_id) && !n.focus && !n.root && n.alert_count === 0 && !crossIn.has(n.entity_id))
+      if (list.length <= MAX_CHILDREN) continue
+      const quiet = list.filter((n) => !memberOf.has(n.entity_id) && !opened.has(n.entity_id) && !keep.has(n.entity_id) && !n.focus && !n.root && n.alert_count === 0 && !crossIn.has(n.entity_id))
       if (quiet.length < 2) continue
-      groups.set(key, quiet)
-      others.add(key)
-      for (const m of quiet) memberOf.set(m.entity_id, key)
+      fold(othersId(parent), parent, quiet, true)
     }
   }
 
   const buckets = new Map<string, StorylineNode[]>()
   for (const n of sameName ? data.nodes : []) {
-    if (memberOf.has(n.entity_id)) continue
+    if (memberOf.has(n.entity_id) || opened.has(n.entity_id)) continue
     if (n.alert_count > 0 || n.focus || n.root || !n.parent_entity_id) continue
     if (hasOut.has(n.entity_id) || crossIn.has(n.entity_id)) continue
     const key = groupId(n.parent_entity_id, n.name)
     buckets.set(key, [...(buckets.get(key) ?? []), n])
   }
   for (const [key, list] of buckets) {
-    if (list.length > GROUP_THRESHOLD && !expanded.has(key)) {
-      groups.set(key, list)
-      for (const m of list) memberOf.set(m.entity_id, key)
-    }
+    if (list.length > GROUP_THRESHOLD) fold(key, list[0].parent_entity_id, list, false)
   }
 
   const items: GraphItem[] = []
   const emitted = new Set<string>()
   for (const n of data.nodes) {
-    const g = memberOf.get(n.entity_id)
+    const p = pageOf.get(n.entity_id)
+    const g = p ?? memberOf.get(n.entity_id)
     if (!g) {
       items.push({ id: n.entity_id, node: n })
     } else if (!emitted.has(g)) {
       emitted.add(g)
-      const members = groups.get(g) as StorylineNode[]
-      items.push({ id: g, node: members[0], members, ...(others.has(g) ? { others: true } : {}) })
+      if (p) {
+        // A paged group: its shown members, then the "+" item beneath them.
+        items.push(...(pagers.get(p) as GraphItem[]))
+      } else {
+        const members = groups.get(g) as StorylineNode[]
+        items.push({ id: g, node: members[0], members, ...(others.has(g) ? { others: true } : {}) })
+      }
     }
   }
   const seen = new Set<string>()
@@ -236,7 +305,16 @@ export interface ElkInput {
 
 /** The graph handed to ELK: layered, left to right, orthogonal routing for parent edges. */
 export function buildElkGraph(items: GraphItem[], edges: StorylineEdge[]): ElkInput {
-  const ids = new Set(items.map((i) => i.id))
+  const index = new Map(items.map((it, i) => [it.id, i]))
+  const ids = new Set(index.keys())
+  // ELK also follows the order of the edges: list them by target in item order, so alert
+  // and focus children stay at the top of their list and "+" items at the bottom.
+  const at = (id: string) => index.get(id) as number
+  const ordered = edges
+    .filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => at(a.e.to) - at(b.e.to) || at(a.e.from) - at(b.e.from) || a.i - b.i)
+    .map((x) => x.e)
   return {
     id: 'root',
     layoutOptions: {
@@ -250,14 +328,12 @@ export function buildElkGraph(items: GraphItem[], edges: StorylineEdge[]): ElkIn
       'elk.layered.spacing.edgeNodeBetweenLayers': '24',
     },
     children: items.map((i) => ({ id: i.id, width: NODE_WIDTH, height: NODE_HEIGHT })),
-    edges: edges
-      .filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
-      .map((e, idx) => ({
-        id: `e${idx}`,
-        sources: [e.from],
-        targets: [e.to],
-        layoutOptions: e.kind === 'parent' ? { 'elk.edgeRouting': 'ORTHOGONAL' } : { 'elk.edgeRouting': 'SPLINES' },
-      })),
+    edges: ordered.map((e, idx) => ({
+      id: `e${idx}`,
+      sources: [e.from],
+      targets: [e.to],
+      layoutOptions: e.kind === 'parent' ? { 'elk.edgeRouting': 'ORTHOGONAL' } : { 'elk.edgeRouting': 'SPLINES' },
+    })),
   }
 }
 
@@ -320,7 +396,9 @@ export interface PageOptions {
 /**
  * Keeps the processes reachable from the top of the storyline through open branches.
  * A process reached only through a cross-process event (outside) is shown when the
- * process it is linked to is.
+ * process it is linked to is. The nodes come back in tree order (each process followed by
+ * its shown branch), children ordered by orderChildren with the ones on an alert or
+ * focus path first, so the layout keeps them at the top of their list.
  */
 export function collapsedView(data: GraphData, open: ReadonlySet<string>, page?: PageOptions): CollapsedGraph {
   const kids = treeChildren(data.edges)
@@ -328,30 +406,36 @@ export function collapsedView(data: GraphData, open: ReadonlySet<string>, page?:
   const hasParent = new Set<string>()
   for (const list of kids.values()) for (const k of list) hasParent.add(k)
   const crossIn = new Set(data.edges.filter((e) => !isTreeEdge(e)).map((e) => e.to))
+  const keep = page?.keep ?? importantNodes(data)
   const quiet = (id: string) => {
     const n = byId.get(id)
-    return !!n && !page?.keep.has(id) && !n.focus && !n.root && n.alert_count === 0 && !crossIn.has(id)
+    return !!n && !keep.has(id) && !n.focus && !n.root && n.alert_count === 0 && !crossIn.has(id)
   }
   const paged = new Map<string, number>()
   const visible = new Set<string>()
-  const stack = data.nodes.filter((n) => !n.outside && !hasParent.has(n.entity_id)).map((n) => n.entity_id)
+  const order: string[] = []
+  const stack = data.nodes
+    .filter((n) => !n.outside && !hasParent.has(n.entity_id))
+    .map((n) => n.entity_id)
+    .reverse()
   while (stack.length) {
     const id = stack.pop() as string
     if (visible.has(id)) continue
     visible.add(id)
+    order.push(id)
     if (!open.has(id)) continue
-    let list = (kids.get(id) ?? []).filter((k) => byId.has(k))
+    let list = orderChildren((kids.get(id) ?? []).filter((k) => byId.has(k)), byId, (k) => !quiet(k))
     if (page && list.length > MAX_CHILDREN) {
+      // The quiet children are last, by start time: the first `limit` of them are shown.
       const q = list.filter(quiet)
-      const limit = PAGE_SIZE + (page.more.get(id) ?? 0)
-      // A single child left over would only swap for the "+" item.
-      if (q.length - limit >= 2) {
+      const limit = pageLimit(page.more, id)
+      if (needsPager(q.length, limit)) {
         const allow = new Set(q.slice(0, limit))
         list = list.filter((k) => !quiet(k) || allow.has(k))
         paged.set(id, q.length - limit)
       }
     }
-    for (const k of list) stack.push(k)
+    for (let i = list.length - 1; i >= 0; i--) stack.push(list[i])
   }
   for (const e of data.edges) {
     if (isTreeEdge(e)) continue
@@ -371,8 +455,33 @@ export function collapsedView(data: GraphData, open: ReadonlySet<string>, page?:
     }
     if (seen.size > 0) hidden.set(id, seen.size)
   }
-  const nodes = data.nodes.filter((n) => visible.has(n.entity_id))
+  // Outside processes (not on the tree walk) follow in the storyline's order.
+  const inOrder = new Set(order)
+  const nodes = [...order.map((id) => byId.get(id) as StorylineNode), ...data.nodes.filter((n) => visible.has(n.entity_id) && !inOrder.has(n.entity_id))]
   return { nodes, edges: pruneEdges(nodes, data.edges), hidden, paged }
+}
+
+/**
+ * Adds the "+" item of each paged branch (CollapsedGraph.paged) to the grouped graph: an
+ * edge from the process, and the item placed right after the process's last shown child,
+ * so the layout draws it beneath the list it extends.
+ */
+export function addBranchPagers(g: { items: GraphItem[]; edges: StorylineEdge[] }, paged: ReadonlyMap<string, number>): { items: GraphItem[]; edges: StorylineEdge[] } {
+  if (paged.size === 0) return g
+  const items = [...g.items]
+  const edges = [...g.edges]
+  for (const [parent, remaining] of paged) {
+    const at = items.findIndex((i) => i.id === parent)
+    if (at < 0) continue
+    const childIds = new Set(edges.filter((e) => e.from === parent && e.to !== parent && isTreeEdge(e)).map((e) => e.to))
+    let last = at
+    items.forEach((it, i) => {
+      if (childIds.has(it.id) && i > last) last = i
+    })
+    items.splice(last + 1, 0, pagerItem(parent, parent, remaining, items[at].node))
+    edges.push({ from: parent, to: pagerId(parent), kind: 'parent', at: null, event_id: '', detail: '' })
+  }
+  return { items, edges }
 }
 
 /** True when the process has loaded children (open or closed). */

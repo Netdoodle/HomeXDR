@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { StorylineEdge, StorylineNode } from '../api/types'
-import { buildElkGraph, collapsedView, groupId, groupSiblings, hasLoadedChildren, importantNodes, initialOpen, isDimmed, mergeStoryline, othersId, PAGE_SIZE, processView, tacticLabel, tacticList, withoutCrossProcess } from './storyline'
+import { addBranchPagers, buildElkGraph, collapsedView, groupId, groupSiblings, hasLoadedChildren, importantNodes, initialOpen, isDimmed, mergeStoryline, orderChildren, othersId, PAGE_SIZE, pagerId, processView, tacticLabel, tacticList, withoutCrossProcess } from './storyline'
 import type { Storyline } from '../api/types'
 
 function node(id: string, parent = '', extra: Partial<StorylineNode> = {}): StorylineNode {
@@ -205,9 +205,17 @@ describe('folding quiet children', () => {
     expect(out.filter((e) => e.from === 'root').map((e) => e.to).sort()).toEqual(['c3', 'c7', othersId('root')].sort())
   })
 
-  it('shows them once the group is expanded, or without a keep set', () => {
+  it('opens the group a page at a time, and shows all without a keep set', () => {
     const keep = importantNodes({ nodes, edges })
-    expect(groupSiblings({ nodes, edges }, new Set([othersId('root')]), keep).items).toHaveLength(12)
+    // 8 quiet children: 5 shown, 3 behind a "+" item.
+    const opened = groupSiblings({ nodes, edges }, new Set([othersId('root')]), keep)
+    expect(opened.items).toHaveLength(4 + PAGE_SIZE + 1)
+    const pager = opened.items.find((i) => i.pager)
+    expect(pager?.pager).toEqual({ key: othersId('root'), parent: 'root', remaining: 3 })
+    expect(opened.edges.some((e) => e.from === 'root' && e.to === pager?.id)).toBe(true)
+    // Another page leaves nothing behind.
+    const all = groupSiblings({ nodes, edges }, new Set([othersId('root')]), keep, true, new Map([[othersId('root'), PAGE_SIZE]]))
+    expect(all.items).toHaveLength(12)
     expect(groupSiblings({ nodes, edges }).items).toHaveLength(12)
   })
 
@@ -252,5 +260,146 @@ describe('collapsedView paging', () => {
     // Same-name grouping would fold the ten git.exe children into one node.
     expect(groupSiblings(v).items.length).toBeLessThan(v.nodes.length)
     expect(groupSiblings(v, new Set(), undefined, false).items.length).toBe(v.nodes.length)
+  })
+})
+
+describe('paging opened groups', () => {
+  // 194 same-name leaves under one parent, started one second apart in reverse order.
+  const t = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString()
+  const n = 194
+  const parent = node('p', '', { root: true })
+  const kids = Array.from({ length: n }, (_, i) => node(`g${i}`, 'p', { name: 'git.exe', start: t(n - i) }))
+  const data = { nodes: [parent, ...kids], edges: kids.map((k) => edge('p', k.entity_id)) }
+  const key = groupId('p', 'git.exe')
+  const shownKids = (items: { id: string }[]) => items.filter((i) => i.id.startsWith('g'))
+
+  it('folds them into one item until opened', () => {
+    const r = groupSiblings(data)
+    expect(r.items.map((i) => i.id)).toEqual(['p', key])
+    expect(r.items[1].members).toHaveLength(n)
+  })
+
+  it('shows the first five by start time and a "+" item with the rest', () => {
+    const r = groupSiblings(data, new Set([key]))
+    expect(r.items).toHaveLength(1 + PAGE_SIZE + 1)
+    // The earliest-started are the last in the input.
+    expect(shownKids(r.items).map((i) => i.id)).toEqual(['g193', 'g192', 'g191', 'g190', 'g189'])
+    const last = r.items[r.items.length - 1]
+    expect(last.pager).toEqual({ key, parent: 'p', remaining: n - PAGE_SIZE })
+    expect(last.id).toBe(pagerId(key))
+    // One edge per shown child plus one to the "+" item.
+    expect(r.edges).toHaveLength(PAGE_SIZE + 1)
+    expect(r.edges.filter((e) => e.to === last.id)).toHaveLength(1)
+  })
+
+  it('shows five more per click until all are shown', () => {
+    const page2 = groupSiblings(data, new Set([key]), undefined, true, new Map([[key, PAGE_SIZE]]))
+    expect(shownKids(page2.items)).toHaveLength(2 * PAGE_SIZE)
+    expect(page2.items.find((i) => i.pager)?.pager?.remaining).toBe(n - 2 * PAGE_SIZE)
+    const all = groupSiblings(data, new Set([key]), undefined, true, new Map([[key, n - PAGE_SIZE]]))
+    expect(shownKids(all.items)).toHaveLength(n)
+    expect(all.items.some((i) => i.pager)).toBe(false)
+    // One left over is shown rather than swapped for a "+" item.
+    const oneLeft = groupSiblings(data, new Set([key]), undefined, true, new Map([[key, n - PAGE_SIZE - 1]]))
+    expect(shownKids(oneLeft.items)).toHaveLength(n)
+    expect(oneLeft.items.some((i) => i.pager)).toBe(false)
+    const twoLeft = groupSiblings(data, new Set([key]), undefined, true, new Map([[key, n - PAGE_SIZE - 2]]))
+    expect(twoLeft.items.find((i) => i.pager)?.pager?.remaining).toBe(2)
+  })
+
+  it('never regroups the shown members of an opened group', () => {
+    const r = groupSiblings(data, new Set([key]), undefined, true, new Map([[key, 20]]))
+    expect(r.items.some((i) => i.members)).toBe(false)
+  })
+})
+
+describe('branch paging order and counts', () => {
+  const t = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString()
+  // root has 30 quiet children (started in reverse order), one alerted child and the
+  // focus path a -> focus, both started after every quiet one.
+  const quiet = Array.from({ length: 30 }, (_, i) => node(`q${i}`, 'root', { start: t(100 - i) }))
+  const nodes = [
+    node('root', '', { root: true, start: t(0) }),
+    ...quiet,
+    node('al', 'root', { alert_count: 2, start: t(500) }),
+    node('a', 'root', { start: t(600) }),
+    node('focus', 'a', { focus: true, start: t(700) }),
+  ]
+  const edges = [...nodes.slice(1, -1).map((k) => edge('root', k.entity_id)), edge('a', 'focus')]
+  const data = { nodes, edges }
+  const keep = importantNodes(data)
+  const open = new Set(['root', 'a'])
+
+  it('shows alert and focus paths first, outside the page of five', () => {
+    const v = collapsedView(data, open, { keep, more: new Map() })
+    // Tree order: root, its important children (by start), the focus under a, then five
+    // quiet ones by start time.
+    expect(v.nodes.map((n) => n.entity_id)).toEqual(['root', 'al', 'a', 'focus', 'q29', 'q28', 'q27', 'q26', 'q25'])
+    expect(v.paged.get('root')).toBe(30 - PAGE_SIZE)
+  })
+
+  it('adds one "+" item right after the last shown child, and counts pages', () => {
+    const v = collapsedView(data, open, { keep, more: new Map([['root', PAGE_SIZE]]) })
+    const g = addBranchPagers(groupSiblings(v, new Set(), undefined, false), v.paged)
+    const ids = g.items.map((i) => i.id)
+    expect(ids.filter((id) => id.startsWith('q'))).toHaveLength(2 * PAGE_SIZE)
+    expect(ids[ids.length - 1]).toBe(pagerId('root'))
+    expect(g.items[ids.length - 1].pager).toEqual({ key: 'root', parent: 'root', remaining: 30 - 2 * PAGE_SIZE })
+    expect(g.edges.filter((e) => e.from === 'root' && e.to === pagerId('root'))).toHaveLength(1)
+    // ELK gets exactly the shown items and the "+" item.
+    expect(buildElkGraph(g.items, g.edges).children).toHaveLength(1 + 3 + 2 * PAGE_SIZE + 1)
+  })
+
+  it('puts a "+" item between the branch and the next one in tree order', () => {
+    const two = {
+      nodes: [node('r', '', { root: true }), node('x', 'r'), node('y', 'r'), ...Array.from({ length: 10 }, (_, i) => node(`x${i}`, 'x')), node('y0', 'y')],
+      edges: [edge('r', 'x'), edge('r', 'y'), ...Array.from({ length: 10 }, (_, i) => edge('x', `x${i}`)), edge('y', 'y0')],
+    }
+    const v = collapsedView(two, new Set(['r', 'x', 'y']), { keep: new Set(['r']), more: new Map() })
+    const ids = addBranchPagers(groupSiblings(v, new Set(), undefined, false), v.paged).items.map((i) => i.id)
+    expect(ids).toEqual(['r', 'x', 'x0', 'x1', 'x2', 'x3', 'x4', pagerId('x'), 'y', 'y0'])
+  })
+
+  it('orders children with unknown start times last', () => {
+    const byId = new Map([node('a', '', { start: null }), node('b', '', { start: t(5) }), node('c', '', { start: t(1) })].map((n) => [n.entity_id, n]))
+    expect(orderChildren(['a', 'b', 'c'], byId, () => false)).toEqual(['c', 'b', 'a'])
+    expect(orderChildren(['a', 'b', 'c'], byId, (id) => id === 'a')).toEqual(['a', 'c', 'b'])
+  })
+})
+
+describe('large storylines stay small for the layout', () => {
+  // A 500-node storyline: 300 children under the root (one with an alert) and 198
+  // git.exe children under the first of them.
+  const nodes = [node('root', '', { root: true }), ...Array.from({ length: 300 }, (_, i) => node(`c${i}`, 'root', { name: `tool${i % 7}.exe` }))]
+  nodes[42] = { ...nodes[42], alert_count: 1 }
+  for (let i = 0; i < 198; i++) nodes.push(node(`g${i}`, 'c0', { name: 'git.exe' }))
+  const edges = nodes.filter((n) => n.parent_entity_id).map((n) => edge(n.parent_entity_id, n.entity_id))
+  const data = { nodes, edges }
+
+  const shown = (open: Set<string>, more = new Map<string, number>()) => {
+    const c = collapsedView(data, open, { keep: importantNodes(data), more })
+    return addBranchPagers(groupSiblings(c, new Set(), undefined, false, more), c.paged)
+  }
+
+  it('sends only the visible page to ELK', () => {
+    const g = shown(new Set(['root']))
+    // root + the alerted child + five quiet + the "+" item.
+    expect(buildElkGraph(g.items, g.edges).children).toHaveLength(1 + 1 + PAGE_SIZE + 1)
+    // c0 is in the first page: opening it pages its 198 children too.
+    const g2 = shown(new Set(['root', 'c0']))
+    expect(g2.items.filter((i) => i.pager)).toHaveLength(2)
+    expect(g2.items).toHaveLength(1 + 1 + PAGE_SIZE + 1 + PAGE_SIZE + 1)
+  })
+
+  it('under Expand all, an opened same-name group pages instead of showing all 198', () => {
+    const open = new Set(nodes.map((n) => n.entity_id))
+    const key = groupId('c0', 'git.exe')
+    const c = collapsedView(data, open)
+    const closed = groupSiblings(c, new Set(), undefined, true)
+    expect(closed.items.find((i) => i.id === key)?.members).toHaveLength(198)
+    const opened = groupSiblings(c, new Set([key]), undefined, true)
+    // The group item gives way to five members and a "+" item.
+    expect(opened.items.length - closed.items.length).toBe(PAGE_SIZE + 1 - 1)
+    expect(opened.items.find((i) => i.pager)?.pager).toEqual({ key, parent: 'c0', remaining: 198 - PAGE_SIZE })
   })
 })

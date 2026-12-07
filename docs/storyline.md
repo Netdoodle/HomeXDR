@@ -50,11 +50,26 @@ children; clicking an open one closes its branch. A branch past what the server 
 `more` process, shown with a plain "+") is loaded from the server when it is opened.
 Processes started through a task, service or WMI count as children of the process that set
 them up. A process linked only by a cross-process event is shown while the process it is
-linked to is. When an open process has more than six children, it shows the ones with an alert or the
-focus below them plus five of the rest; a "+" item beneath the list ("Show 5 more", with the
-number left) reveals five more per click. **Expand all** opens every loaded branch with no
-limit, **Collapse all** goes back to the root and its children, and picking an alert in the
-list opens the branches above it.
+linked to is.
+
+Big branches open a page at a time, so the layout never has to place hundreds of nodes at
+once. When an open process has more than six children, it shows every child with an alert or
+the focus in its branch, or targeted by a cross-process event (these never count toward the
+page), then the first five of the rest by start time; a "+" item beneath the list ("Show 5 more", with the
+number left) reveals five more per click and stays until all are shown. A single leftover
+child is shown instead of a "+" item. Children are listed with the alert and focus paths
+first, then by start time. Closing a branch forgets its pages: opened again, it starts at
+five. Only what is on screen, "+" items included, goes to the layout.
+
+**Expand all** opens every loaded branch without paging them. Instead, more than five
+same-named leaf processes under one parent (no alerts, nothing below them) fold into one
+"N × name" node; clicking it opens it the same way, five members at a time (earliest first)
+with a "+" item for the rest. **Collapse all** goes back to the root and its children and
+folds everything again, and picking an alert in the list opens the branches above it.
+
+The server sends the whole storyline (up to its node cap, see Limits) in one answer; paging
+happens in the console. When the answer is truncated, the counts on "+" items cover only
+the processes that were sent.
 
 ## How the root is chosen
 

@@ -51,7 +51,9 @@ import {
   initialOpen,
   isTreeEdge,
   mergeStoryline,
-  pagerId,
+  addBranchPagers,
+  groupId,
+  othersId,
   PAGE_SIZE,
   isDimmed,
   NODE_HEIGHT,
@@ -306,7 +308,7 @@ function StorylineView({ data: initial, host }: { data: Storyline; host?: Host }
     setSelTactics((s) => new Set([...s, ...fresh]))
   }, [allSlugs])
 
-  // Quiet children fold into "other processes" until Expand all.
+  // Big open branches show a page of quiet children at a time until Expand all.
   const [fold, setFold] = useState(true)
   const important = useMemo(() => (fold ? importantNodes(data) : undefined), [data, fold])
   const { items, edges, hidden } = useMemo(() => {
@@ -315,18 +317,10 @@ function StorylineView({ data: initial, host }: { data: Storyline; host?: Host }
     if (!cross) g = withoutCrossProcess(g)
     const c = collapsedView(g, open, important ? { keep: important, more } : undefined)
     // Same-name groups only under Expand all: with paging, they would swallow each new page.
-    const grouped = groupSiblings(c, expanded, undefined, !important)
+    // An opened group pages too, with `more` counting its extra pages.
+    const grouped = groupSiblings(c, expanded, undefined, !important, more)
     // The "+" items: one beneath each open branch that holds back quiet children.
-    const byId = new Map(c.nodes.map((n) => [n.entity_id, n]))
-    const pagers: GraphItem[] = []
-    for (const [parent, remaining] of c.paged) {
-      const p = byId.get(parent)
-      if (!p) continue
-      const id = pagerId(parent)
-      pagers.push({ id, node: { ...p, entity_id: id, alert_count: 0, focus: false, root: false, context: false, more: false, tactics: [] }, pager: { parent, remaining } })
-      grouped.edges.push({ from: parent, to: id, kind: 'parent', at: null, event_id: '', detail: '' })
-    }
-    return { items: [...grouped.items, ...pagers], edges: grouped.edges, hidden: c.hidden }
+    return { ...addBranchPagers(grouped, c.paged), hidden: c.hidden }
   }, [data, view, cross, expanded, open, important, more])
 
   const layoutKey = useMemo(() => items.map((i) => i.id).join(',') + '|' + edges.map((e) => `${e.from}>${e.to}`).join(','), [items, edges])
@@ -447,6 +441,10 @@ function StorylineView({ data: initial, host }: { data: Storyline; host?: Host }
         n.delete(id)
         return n
       })
+      // Closing a branch forgets its pages and opened groups: re-opening starts at one page.
+      const mine = (key: string) => key === id || key === othersId(id) || key.startsWith(groupId(id, ''))
+      setMore((m) => ([...m.keys()].some(mine) ? new Map([...m].filter(([k]) => !mine(k))) : m))
+      setExpanded((s) => ([...s].some(mine) ? new Set([...s].filter((k) => !mine(k))) : s))
       return
     }
     if (hasLoadedChildren(data, id)) {
@@ -597,10 +595,12 @@ function StorylineView({ data: initial, host }: { data: Storyline; host?: Host }
               onNodeClick={(_, nd) => {
                 const it = (nd.data as FlowNodeData).item
                 if (it.pager) {
-                  const parent = it.pager.parent
-                  // Keep the viewport where it is: no centering or zoom change.
-                  setMore((m) => new Map(m).set(parent, (m.get(parent) ?? 0) + PAGE_SIZE))
+                  // The branch or opened group it pages. Keep the viewport where it is.
+                  const key = it.pager.key
+                  setMore((m) => new Map(m).set(key, (m.get(key) ?? 0) + PAGE_SIZE))
                 } else if (it.members) {
+                  // An opened group starts at one page, with its own "+" item for the rest.
+                  setMore((m) => (m.has(it.id) ? new Map([...m].filter(([k]) => k !== it.id)) : m))
                   setExpanded((s) => new Set(s).add(it.id))
                 } else {
                   setSelected(nd.id)
