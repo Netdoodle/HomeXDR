@@ -60,22 +60,9 @@ type ticketUse struct {
 
 func runKerberosNoTGT(rc *runCtx) error {
 	lookback := time.Duration(rc.value("lookback_hours") * float64(time.Hour))
-	every := rc.s.Every
-	if every == 0 {
-		every = defaultEvery
-	}
-	// Service tickets since the last run; the first run looks back one interval.
-	to := rc.now.Add(-ticketSettle)
-	from := to.Add(-every)
-	if v, ok := rc.get("watermark"); ok {
-		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			from = t
-		}
-	}
-	if from.Before(to.Add(-lookback)) {
-		from = to.Add(-lookback)
-	}
-	if !from.Before(to) {
+	wm, _ := rc.get("watermark")
+	from, to, ok := ticketRange(rc.now, rc.s.Every, wm, lookback)
+	if !ok {
 		return nil
 	}
 	uses, err := rc.serviceTickets(from, to)
@@ -112,6 +99,24 @@ func runKerberosNoTGT(rc *runCtx) error {
 	return nil
 }
 
+// ticketRange is the range of service tickets a run reads: from the watermark, or one run
+// interval back on the first run, up to the settle time before now. It starts at most
+// maxBack before its end; ok is false when there is nothing new to read.
+func ticketRange(now time.Time, every time.Duration, watermark string, maxBack time.Duration) (from, to time.Time, ok bool) {
+	if every == 0 {
+		every = defaultEvery
+	}
+	to = now.Add(-ticketSettle)
+	from = to.Add(-every)
+	if t, err := time.Parse(time.RFC3339Nano, watermark); err == nil {
+		from = t
+	}
+	if from.Before(to.Add(-maxBack)) {
+		from = to.Add(-maxBack)
+	}
+	return from, to, from.Before(to)
+}
+
 // serviceTickets returns the accounts that got service tickets in [from, to), oldest
 // first. Computer accounts, krbtgt and tickets got on another account's behalf (S4U and
 // delegation, which name the transmitted services) are left out.
@@ -122,6 +127,12 @@ func (rc *runCtx) serviceTickets(from, to time.Time) ([]*ticketUse, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ticketUses(rows), nil
+}
+
+// ticketUses merges service ticket rows, one per account, delegation field and domain
+// controller, into one use per account, oldest first.
+func ticketUses(rows []row) []*ticketUse {
 	byAccount := map[string]*ticketUse{}
 	for _, r := range rows {
 		name := strings.TrimSpace(r.str("data.TargetUserName"))
@@ -165,7 +176,7 @@ func (rc *runCtx) serviceTickets(from, to time.Time) ([]*ticketUse, error) {
 		}
 		return out[i].account < out[j].account
 	})
-	return out, nil
+	return out
 }
 
 // tgtSeen reports, per account, whether a TGT was issued or renewed for it in the
@@ -185,8 +196,7 @@ func (rc *runCtx) tgtSeen(uses []*ticketUse, lookback time.Duration) (map[string
 		if err != nil {
 			return nil, err
 		}
-		type span struct{ first, last time.Time }
-		spans := map[string][]span{}
+		spans := map[string][]tgtSpan{}
 		for _, r := range rows {
 			f, err1 := time.Parse(time.RFC3339Nano, r.str("first"))
 			l, err2 := time.Parse(time.RFC3339Nano, r.str("last"))
@@ -194,21 +204,12 @@ func (rc *runCtx) tgtSeen(uses []*ticketUse, lookback time.Duration) (map[string
 				continue
 			}
 			acct := normalAccount(r.str("data.TargetUserName"))
-			spans[acct] = append(spans[acct], span{f, l})
+			spans[acct] = append(spans[acct], tgtSpan{f, l})
 		}
 		for _, u := range batch {
 			wFrom, wTo := u.first.Add(-lookback), u.first.Add(tgtSkew)
-			in := func(t time.Time) bool { return !t.Before(wFrom) && t.Before(wTo) }
-			unsure := false
-			for _, s := range spans[u.account] {
-				if in(s.first) || in(s.last) {
-					seen[u.account] = true
-					break
-				}
-				if s.first.Before(wFrom) && !s.last.Before(wTo) {
-					unsure = true // TGTs on both sides of this account's window
-				}
-			}
+			var unsure bool
+			seen[u.account], unsure = tgtCovers(spans[u.account], wFrom, wTo)
 			if seen[u.account] || !unsure {
 				continue
 			}
@@ -220,6 +221,26 @@ func (rc *runCtx) tgtSeen(uses []*ticketUse, lookback time.Duration) (map[string
 		}
 	}
 	return seen, nil
+}
+
+// tgtSpan is the earliest and latest TGT an account got in one search's range.
+type tgtSpan struct{ first, last time.Time }
+
+// tgtCovers says whether the spans show a TGT in [wFrom, wTo). It is sure when the earliest
+// or latest TGT of a span falls inside. It is unsure when a span starts before the window
+// and ends after it, since the TGTs in between are not known; the caller then searches the
+// window itself.
+func tgtCovers(spans []tgtSpan, wFrom, wTo time.Time) (seen, unsure bool) {
+	in := func(t time.Time) bool { return !t.Before(wFrom) && t.Before(wTo) }
+	for _, s := range spans {
+		if in(s.first) || in(s.last) {
+			return true, false
+		}
+		if s.first.Before(wFrom) && !s.last.Before(wTo) {
+			unsure = true
+		}
+	}
+	return false, unsure
 }
 
 func ticketFinding(u *ticketUse, lookback time.Duration) Finding {
@@ -277,10 +298,16 @@ func normalAccount(s string) string {
 // accountTerms matches events whose data.TargetUserName is one of the accounts, alone or
 // with a realm. Matching ignores case.
 func accountTerms(accounts []string) string {
+	return fieldAccountTerms("data.TargetUserName", accounts)
+}
+
+// fieldAccountTerms matches events whose field holds one of the accounts, alone or with a
+// realm.
+func fieldAccountTerms(field string, accounts []string) string {
 	terms := make([]string, 0, 2*len(accounts))
 	for _, a := range accounts {
 		e := escapeTerm(a)
-		terms = append(terms, "data.TargetUserName:"+e, "data.TargetUserName:"+e+"@*")
+		terms = append(terms, field+":"+e, field+":"+e+"@*")
 	}
 	return "(" + strings.Join(terms, " OR ") + ")"
 }

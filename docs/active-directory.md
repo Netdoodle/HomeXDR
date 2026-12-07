@@ -252,7 +252,9 @@ Known limits:
   rules flag only the RC4 case; the server-side detector
   [Service ticket without a TGT](behavior.md#service-ticket-without-a-tgt) flags the AES case
   by the TGT that is missing, as long as every DC runs the agent.
-- Kerberoasting with AES tickets is not flagged; only RC4 requests are.
+- Kerberoasting with AES tickets is not flagged by the rules; only RC4 requests are. The
+  server-side detector [Kerberoasting sweep](behavior.md#kerberoasting-sweep) flags a sweep
+  of any encryption type, and any ticket request for a decoy service account you list.
 - The NTLM rule cannot check that a computer account's address belongs to that computer,
   because Sigma cannot compare two fields. Check the address in the alert.
 - A certificate requested for another user through a template that lets the enrollee supply

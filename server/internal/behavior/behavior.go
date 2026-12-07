@@ -96,7 +96,8 @@ type ListDef struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
 	Help  string `json:"help"`
-	// Kind says what each entry must be: ip, domain, port or endpoint.
+	// Kind says what each entry must be: ip, domain, port, endpoint or account (a user
+	// account name, with or without its domain or realm).
 	Kind    string   `json:"kind"`
 	Default []string `json:"default,omitempty"`
 }
@@ -502,6 +503,8 @@ func validListItem(kind, item string) bool {
 	case "port", "endpoint":
 		_, _, _, ok := parsePortItem(item)
 		return ok
+	case "account":
+		return userAccount(normalAccount(item))
 	}
 	return true
 }
@@ -515,6 +518,8 @@ func normalListItem(kind, item string) string {
 		}
 	case "domain":
 		return strings.ToLower(strings.Trim(item, "."))
+	case "account":
+		return normalAccount(item)
 	}
 	return item
 }
@@ -669,7 +674,9 @@ func (rc *runCtx) raise(f Finding) bool {
 	if rc.reportedWithin(f.Entity, rc.value("reported_days")) {
 		return false
 	}
-	f.Rule = rc.s.Rule
+	if f.Rule == "" {
+		f.Rule = rc.s.Rule
+	}
 	if f.Data == nil {
 		f.Data = map[string]any{}
 	}

@@ -101,7 +101,8 @@ hit a DC running the agent.
 
 | Attack | Run | HomeXDR rule that should fire |
 |---|---|---|
-| Kerberoasting | `impacket-GetUserSPNs -request -dc-ip 192.0.2.20 sevenkingdoms.local/lowuser:'Passw0rd!'` | Kerberos Service Ticket Requested With Weak Encryption; with 5 or more SPNs in 10 minutes, One Account Requested RC4 Tickets For Many Services |
+| Kerberoasting | `impacket-GetUserSPNs -request -dc-ip 192.0.2.20 sevenkingdoms.local/lowuser:'Passw0rd!'` | Kerberos Service Ticket Requested With Weak Encryption; with 5 or more SPNs in 10 minutes, One Account Requested RC4 Tickets For Many Services. Whatever the encryption, with 3 or more SPNs new to that account in 10 minutes: Kerberoasting: One Account Requested Tickets For Many Service Accounts |
+| Kerberoasting, decoy | list a decoy service account in the Kerberoasting sweep settings, then run the same `impacket-GetUserSPNs -request` | Kerberos Service Ticket Requested For A Decoy Account |
 | AS-REP roasting | `impacket-GetNPUsers -dc-ip 192.0.2.20 -usersfile users.txt -no-pass sevenkingdoms.local/` | Kerberos TGT Issued Without Pre-Authentication |
 | Password spraying | `kerbrute passwordspray --dc 192.0.2.20 -d sevenkingdoms.local users.txt 'Passw0rd!'` (or `netexec smb 192.0.2.20 -u users.txt -p 'Passw0rd!'`) | One Address Failed Authentication For Many Different Users (needs 10 or more users in 10 minutes) |
 | DCSync | `impacket-secretsdump -just-dc sevenkingdoms.local/adminuser:'Passw0rd!'@192.0.2.20` | Directory Replication Requested By A Non-Computer Account |
@@ -117,7 +118,15 @@ hit a DC running the agent.
 Notes per row:
 
 - **Kerberoasting.** GOAD seeds accounts with SPNs. If the accounts use AES only, the ticket
-  is not RC4 and the rule stays quiet; that is correct behavior, not a miss.
+  is not RC4 and the RC4 rules stay quiet; that is correct behavior, not a miss. The
+  [Kerberoasting sweep](behavior.md#kerberoasting-sweep) detector covers AES: it needs at
+  least 3 user accounts with an SPN (lower "New service accounts" to 2 in a smaller lab), a
+  day of DC service tickets after installing the agent, and a requesting account that has not
+  asked for those tickets in the 14 days before, so use a fresh lab account for each run (the
+  same account is also reported at most once a day). It runs on the server every 15 minutes
+  or so, so allow that long for the alert. To try a decoy, create a user account,
+  give it an SPN (`setspn -S http/decoy-host.sevenkingdoms.local svc_decoy`) and a long random
+  password, and list `svc_decoy` under Decoy service accounts.
 - **AS-REP roasting.** The rule needs an account with pre-authentication turned off. GOAD
   sets this on at least one account. If nothing fires, check that account's flags first.
 - **Spraying.** Keep the password list to one password per run, or the lockout policy will
@@ -152,7 +161,7 @@ as PowerShell on the DC, because the lab had no certificate authority and so no 
 | Technique | What happened on the DC | HomeXDR alert |
 |---|---|---|
 | Kerberoasting, RC4 | Service ticket issued with RC4 (4769, `0x17`) | Kerberos Service Ticket Requested With Weak Encryption |
-| Kerberoasting, AES | Service ticket issued with AES (4769, `0x12`) | None: looks like a normal ticket request |
+| Kerberoasting, AES | Service ticket issued with AES (4769, `0x12`) | None: looks like a normal ticket request (Kerberoasting sweep added after this run) |
 | AS-REP roasting | TGT issued without pre-authentication (4768) | Kerberos TGT Issued Without Pre-Authentication |
 | Password spraying | 12 failed SMB logons and 6 failed Kerberos pre-authentications from one address | One Address Failed Authentication For Many Different Users |
 | Privileged group change | Lab account added to Domain Admins (4728) | Member Added To A Privileged Active Directory Group |
@@ -179,8 +188,11 @@ NTLM relay and coercion (needs a second host), and constrained delegation target
   check now reports "Computer objects (delegation)" when the domain root has no inherited
   audit entry for that attribute on computer objects. This was checked on the same DC in both
   directions.
-- **AES Kerberoasting is not flagged.** An AES service ticket request looks like any other.
-  The rule only catches RC4 requests.
+- **AES Kerberoasting was not flagged.** An AES service ticket request looks like any other,
+  and the rules only catch RC4 requests. HomeXDR now flags the sweep on the server, by one
+  account getting tickets for several service accounts it never used before within minutes
+  (Kerberoasting sweep), and any ticket request for a decoy account the owner lists. This
+  has been tested against stored events, not yet re-run on the lab DC.
 - **RC4 on Windows Server 2025.** The DC refused the RC4 golden ticket, and Impacket's RC4
   Kerberoast failed with `KDC_ERR_ETYPE_NOSUPP` even though the DC logged one RC4 ticket. The
   RC4 rules still matter on older domain controllers and domains that allow RC4.

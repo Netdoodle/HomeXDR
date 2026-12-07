@@ -95,7 +95,7 @@ func TestBehaviorAPI(t *testing.T) {
 		t.Fatalf("status = %d", code)
 	}
 	list := body["detectors"].([]any)
-	if len(list) != 9 {
+	if len(list) != 10 {
 		t.Fatalf("%d detectors", len(list))
 	}
 	first := list[0].(map[string]any)

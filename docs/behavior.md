@@ -24,6 +24,7 @@ yet been measured on yours, so tune them in **Settings → Network** as findings
 | Rogue DHCP server | `net:rogue-dhcp` | Medium | Firewall rows or NetFlow | 3 days |
 | Exposed service | `net:exposure` | Medium | Firewall rows or NetFlow | 3 days |
 | Service ticket without a TGT | `ad:service-ticket-without-tgt` | High | The Security log of each domain controller, from the HomeXDR agent | Until 10 hours of DC Kerberos events exist |
+| Kerberoasting sweep | `ad:kerberoast-sweep`; decoy accounts `ad:kerberoast-decoy` | High; decoy critical | The Security log of each domain controller, from the HomeXDR agent | Until a day of DC service tickets exists (decoys: none) |
 
 ### Status
 
@@ -109,6 +110,51 @@ for about that long, and tickets seen during that time are not reported afterwar
 [AD test lab](ad-lab.md#results-from-a-test-run) confirmed that a forged AES ticket shows
 up as a 4769 with no 4768; the alert itself has not yet been confirmed on a live domain
 controller.
+
+### Kerberoasting sweep
+
+One account getting service tickets (4769) for 3 or more user service accounts it had not
+used in the 14 days before, all within 10 minutes. Kerberoasting tools ask for a ticket for
+every user account with a service principal name and crack the tickets offline. The Sigma
+rules catch RC4 tickets, but a domain that only allows AES issues AES tickets, which look
+like any other request one at a time. This detector counts tickets of every encryption type,
+so an RC4 sweep can also fire One Account Requested RC4 Tickets For Many Services.
+
+What counts, and why the defaults keep false positives low:
+
+- **Only user service accounts.** Almost every ticket is for a computer account (`cifs`,
+  `ldap`, `host` on a server or DC), so services ending in `$` and krbtgt never count, and
+  neither do requests by computer accounts or krbtgt. A ticket an account asks for itself
+  (S4U2self), tickets got on another account's behalf (delegation, S4U2proxy) and failed
+  requests are left out too.
+- **New to that account.** A service account the requesting account got a ticket for in the
+  14 days before the window is routine and does not count, so a user who opens the same three
+  SQL-backed apps every morning stays quiet. Raise "Days of history" to cover services used
+  less often than every two weeks.
+- **3 within 10 minutes.** A tool asks for all of them within seconds. A person starting to
+  use a new application rarely touches three user service accounts in ten minutes, and small
+  domains often have only a handful of them. With only one or two service accounts, lower
+  "New service accounts" to 2, or use a decoy account.
+- **Accounts to leave out.** Inventory, monitoring or vulnerability scanning accounts that
+  ask for tickets for many services belong under **Requesting accounts to leave out**.
+
+Each run reads the tickets since the last run plus one window before them, so a sweep split
+between two runs is still seen. Reported once a day per requesting account. Nothing is
+reported until domain controller service tickets reach back a day before the window, since
+without history every service looks new. It cannot see a sweep by an account that already
+used those service accounts, a sweep spread out over more than the window, or one split
+across several requesting accounts.
+
+**Decoy service accounts.** List under **Decoy service accounts** one or more user accounts
+that have a service principal name and that nothing uses, for example an enabled
+`svc_backup_old` with an SPN on a host name that does not exist. Give it a long random
+password nobody will crack: asking for its ticket is the alert. Any 4769 naming one, issued
+or refused and whoever asked (computer accounts too), is a critical alert under
+`ad:kerberoast-decoy`. It needs no history, so it works from the first run, and it catches a
+sweep in a domain with a single real service account.
+
+Neither has been confirmed against a live domain controller yet; the
+[AD test lab](ad-lab.md#run-the-attacks) shows how to run an AES Kerberoast.
 
 ## Limits on load
 
