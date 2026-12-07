@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -319,40 +318,33 @@ func (c *userCache) user(sid string) *event.User {
 	return &event.User{ID: sid, Name: v[0], Domain: v[1]}
 }
 
-// fileKey identifies file content cheaply: if none of these changed, neither did the
-// version resource or the hash.
-type fileKey struct {
-	path  string
-	size  int64
-	mtime int64
-}
-
-func fileKeyOf(path string, fi os.FileInfo) fileKey {
-	return fileKey{path: strings.ToLower(path), size: fi.Size(), mtime: fi.ModTime().UnixNano()}
-}
-
-// peCache caches version resources by path, size and modification time.
+// peCache caches version resources by file identity and change (see fileKey).
 type peCache struct {
 	c *lru[fileKey, *event.PE]
 }
 
 func newPECache() *peCache { return &peCache{c: newLRU[fileKey, *event.PE](4096)} }
 
-// lookup returns the version resource of an executable, or nil.
+// lookup returns the version resource of an executable, or nil. It runs on the event
+// reader, so files on network paths are left to netDetails (it returns nil for them),
+// and the resources of files non-administrators can change are read but not cached.
 func (p *peCache) lookup(path string) *event.PE {
-	if path == "" || !filepath.IsAbs(path) {
+	if path == "" || !filepath.IsAbs(path) || onNetwork(path) {
 		return nil
 	}
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() {
+	ki, err := openFileKey(path)
+	if err != nil || ki.dir {
 		return nil
 	}
-	k := fileKeyOf(path, fi)
-	if v, ok := p.c.get(k); ok {
-		return clonePE(v)
+	if ki.cache {
+		if v, ok := p.c.get(ki.key); ok {
+			return clonePE(v)
+		}
 	}
 	v, _ := readVersionInfo(path)
-	p.c.put(k, v)
+	if ki.cache {
+		p.c.put(ki.key, v)
+	}
 	return clonePE(v)
 }
 

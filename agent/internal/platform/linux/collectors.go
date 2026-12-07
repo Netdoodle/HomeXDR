@@ -90,7 +90,7 @@ func hashExe(hc *lru[fileKey, string], pid int64) string {
 		return ""
 	}
 	key, ok := keyOf(fi)
-	if ok {
+	if ok && key.cacheable() {
 		if h, hit := hc.get(key); hit {
 			return h
 		}
@@ -99,7 +99,7 @@ func hashExe(hc *lru[fileKey, string], pid int64) string {
 	if err != nil {
 		return ""
 	}
-	if ok {
+	if ok && key.cacheable() {
 		hc.put(key, h)
 	}
 	return h

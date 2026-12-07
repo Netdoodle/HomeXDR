@@ -104,11 +104,17 @@ func (c *userCache) name(uid uint32) string {
 }
 
 // fileKey identifies file content cheaply: if none of these changed, the hash did not.
+// The change time is in it because a file's owner can put the size and modification
+// time back after changing the content, but cannot set the change time.
 type fileKey struct {
 	dev   int64
 	ino   uint64
 	size  int64
 	mtime int64
+	ctime int64
+	// writable is set for files the group or others may write: their hashes are never
+	// cached (see cacheable).
+	writable bool
 }
 
 func keyOf(fi os.FileInfo) (fileKey, bool) {
@@ -116,8 +122,13 @@ func keyOf(fi os.FileInfo) (fileKey, bool) {
 	if !ok {
 		return fileKey{}, false
 	}
-	return fileKey{dev: int64(st.Dev), ino: st.Ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}, true
+	return fileKey{dev: int64(st.Dev), ino: st.Ino, size: fi.Size(), mtime: fi.ModTime().UnixNano(),
+		ctime: st.Ctimespec.Nano(), writable: fi.Mode().Perm()&0o022 != 0}, true
 }
+
+// cacheable reports whether a hash for this key may be cached and reused: not for files
+// other users can write, whose content can change between two looks at the key.
+func (k fileKey) cacheable() bool { return !k.writable }
 
 // fileHash hashes a file, with a cache keyed on its identity and modification time.
 func fileHash(hc *lru[fileKey, string], p string) string {
@@ -126,13 +137,13 @@ func fileHash(hc *lru[fileKey, string], p string) string {
 		return ""
 	}
 	key, ok := keyOf(fi)
-	if ok {
+	if ok && key.cacheable() {
 		if h, hit := hc.get(key); hit {
 			return h
 		}
 	}
 	h, err := fsutil.SHA256File(p, maxHashBytes)
-	if err == nil && ok {
+	if err == nil && ok && key.cacheable() {
 		hc.put(key, h)
 	}
 	return h

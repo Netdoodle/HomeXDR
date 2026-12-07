@@ -112,7 +112,9 @@ func (s *processSensor) startHashers(ctx context.Context, n int) {
 					return
 				case j := <-s.hashQ:
 					if h, err := fsutil.SHA256Open(j.f, maxHashBytes); err == nil {
-						s.hashes.put(j.key, h)
+						if j.key.cacheable() {
+							s.hashes.put(j.key, h)
+						}
 						j.ev.Process.Hash = &event.Hash{SHA256: h}
 					}
 					j.f.Close()
@@ -135,7 +137,7 @@ func (s *processSensor) emit(ev *event.Event, out platform.Emitter) {
 		return
 	}
 	key, ok := keyOf(fi)
-	if ok {
+	if ok && key.cacheable() {
 		if h, hit := s.hashes.get(key); hit {
 			ev.Process.Hash = &event.Hash{SHA256: h}
 			out.Emit(ev)

@@ -176,6 +176,16 @@ type PathProtector interface {
 	ProtectPath(path string) error
 }
 
+// InstallRootSecurer is optionally implemented by a Platform whose default config and
+// data folder sits in a location where any user may create folders (Windows:
+// C:\ProgramData\HomeXDR). When one of paths is inside that folder, SecureInstallRoot
+// creates it protected (SYSTEM and Administrators only), or checks an existing one and
+// re-secures it if that is safe; it returns an error saying why when someone else
+// created or controls the folder.
+type InstallRootSecurer interface {
+	SecureInstallRoot(paths ...string) error
+}
+
 // Platform is the OS-specific part of the agent.
 type Platform interface {
 	Name() string // event.PlatformLinux, event.PlatformWindows, event.PlatformDarwin

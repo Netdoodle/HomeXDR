@@ -27,6 +27,27 @@ cleanly. See [`docs/architecture.md`](../docs/architecture.md) and
 | `internal/collect` | Cross-platform collectors (`file.find`) |
 | `internal/core` | The runtime that wires it all together |
 | `internal/platform` | The core/OS boundary; `linux`, `windows`, `darwin` implement it |
+| `internal/filerate` | Per-tree rate limit of the file sensors |
+
+### File event rate limit and executable hashes
+
+The file sensors (Linux and macOS) send at most 200 changes a second, in bursts up to
+1000, per tree of the file system: temp folders, each user's home, each user's autostart
+files (`.ssh`, shell profiles, `.config/autostart`, `Library/LaunchAgents`), `/var`,
+application folders and the rest each have their own budget, so a flood in a temp folder
+or a build in a home folder cannot hide a change elsewhere. Changes to system paths
+(`/etc`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/boot`, `/root/.ssh`,
+cron spools; on macOS `/System`, `/Library` except its caches and logs, `/private/etc`),
+to decoy files and under the paths of file integrity monitoring are never limited. What
+was dropped is logged once a minute and shown per tree in the file sensor's status
+message ("events dropped by the rate limit: temp 1520, home/alice 3").
+
+Executable hashes are cached by file identity, size, modification time and change time
+(on Windows: volume and file ID, size, last write and change time, and the file's USN),
+so a file rewritten with its size and modification time put back is hashed again. Files
+that others can write (group- or world-writable on Linux and macOS; on Windows, owned by
+or writable for anyone but SYSTEM, Administrators and TrustedInstaller) are hashed every
+time and never cached.
 
 ### Linux platform
 
@@ -156,13 +177,19 @@ What each source needs:
 
   A domain Group Policy that sets these wins at its next refresh. The agent fills in what
   4688 lacks: the version resource of the image (`process.pe.*`, read from the file
-  itself rather than its language resource, cached by path, size and modification time),
+  itself rather than its language resource, cached like the hashes above),
   the working directory and session from the live process, the command line from the live
   process when auditing leaves it out (only for processes still running when the event
   is read, which is why the sensor stays `degraded` until command lines are on), the
   SHA-256 when `hash_executables` is on (the same 128 MiB limit as on Linux, computed off
   the event path), and the parent's command line and user from the process table. No
   imphash or code signature on this path.
+
+  For a program started from a network share (a UNC path or a mapped drive) the event
+  reader opens nothing: the hash and version resource are read by two workers, and the
+  start event waits at most 5 s for them. When the share is slow or the workers are busy
+  it is sent without them, tagged `network_path_not_hashed` if a hash was wanted. Such
+  files are never cached.
 
 The sensor uses Sysmon when its channel exists and is enabled, and otherwise the
 Security log; it notices Sysmon being installed or removed within a minute. With the
@@ -290,7 +317,28 @@ which runs `<exe> run`. The Service Control Manager restarts it 5 s after an une
 stop. Under the service the log goes to `<data dir>\logs\agent.log` (rotated at 10 MB).
 The config file and data directory get a protected ACL that only SYSTEM and
 Administrators can open, instead of inheriting `C:\ProgramData`'s, which every user can
-read. `uninstall` stops and deletes the service, restores the audit settings, and with
+read.
+
+Any user may create folders in `C:\ProgramData`, so `install` and `enroll` first make sure
+`C:\ProgramData\HomeXDR` itself is HomeXDR's: a missing folder is created owned by
+Administrators with the same protected ACL (no inheritance), and an existing one is
+checked from a handle that does not follow links:
+
+- a link or junction, a file, a folder owned by anyone but SYSTEM, Administrators,
+  TrustedInstaller or a member of the Administrators group, a folder without an ACL, or
+  one with an explicit permission that lets anyone else write, change permissions or
+  take ownership: install stops and says why (delete the folder after checking it);
+- a folder whose only write access for users is inherited from `C:\ProgramData` (what
+  versions before this check left) is locked down, and then everything in it must be
+  owned by administrators, without links and without user write access, or install
+  stops (the folder stays locked);
+- a folder that only administrators can change is kept, and its ACL applied again.
+
+The service runs the same check at every start, so agents installed by earlier versions
+and updated since are locked down too; there a refusal is only logged. The PowerShell
+installer refuses an install folder (`-InstallDir`) that anyone but SYSTEM,
+Administrators and TrustedInstaller can change, since the service runs from it as
+SYSTEM. `uninstall` stops and deletes the service, restores the audit settings, and with
 `--purge` deletes the config and data.
 
 ## Build

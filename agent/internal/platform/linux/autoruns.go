@@ -32,13 +32,13 @@ func fileHash(hc *lru[fileKey, string], p string) string {
 		return ""
 	}
 	key, ok := keyOf(fi)
-	if ok {
+	if ok && key.cacheable() {
 		if h, hit := hc.get(key); hit {
 			return h
 		}
 	}
 	h, err := fsutil.SHA256File(p, maxHashBytes)
-	if err == nil && ok {
+	if err == nil && ok && key.cacheable() {
 		hc.put(key, h)
 	}
 	return h
