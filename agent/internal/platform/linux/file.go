@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Netdoodle/homexdr/agent/internal/filerate"
 	"github.com/Netdoodle/homexdr/agent/internal/fsutil"
 	"github.com/Netdoodle/homexdr/agent/internal/globs"
 	"github.com/Netdoodle/homexdr/agent/internal/platform"
@@ -25,9 +26,10 @@ import (
 // moduleInotify is the Impl name of the inotify fallback.
 const moduleInotify = event.ModuleInotify
 
-// File sensor volume controls.
+// File sensor volume controls. The rate limit applies per tree (see filerate); system
+// and protected paths are never limited.
 const (
-	fileEventsPerSec = 200             // sustained rate; bursts up to fileBurst
+	fileEventsPerSec = 200             // sustained rate per tree; bursts up to fileBurst
 	fileBurst        = 1000            //
 	changeDedupe     = 2 * time.Second // repeated writes to one file are reported once
 	maxInotifyWatch  = 8192
@@ -44,7 +46,7 @@ type fileSensor struct {
 	exclude *globs.Set
 	self    int64
 
-	limiter tokenBucket
+	limiter *filerate.Limiter
 	dedupe  map[string]time.Time
 	dmu     sync.Mutex
 	procs   *lru[string, procSummary]
@@ -69,13 +71,20 @@ func newFileSensor(cfg api.FileSensorConfig, defaults []string, env platform.Env
 	}
 	return &fileSensor{
 		sensorState: sensorState{name: "file"}, env: env, roots: clean, exclude: ex,
-		self: int64(os.Getpid()), limiter: tokenBucket{rate: fileEventsPerSec, burst: fileBurst},
+		self: int64(os.Getpid()), limiter: filerate.New(fileEventsPerSec, fileBurst, "linux"),
 		dedupe: map[string]time.Time{}, procs: newLRU[string, procSummary](4096),
 	}
 }
 
 // Name returns "file".
 func (s *fileSensor) Name() string { return "file" }
+
+// Status reports health, with the events the rate limit dropped per tree.
+func (s *fileSensor) Status() api.SensorStatus {
+	st := s.sensorState.Status()
+	st.Message = s.limiter.Summary()
+	return st
+}
 
 func (s *fileSensor) wanted(p string) bool {
 	if s.exclude.Match(p) {
@@ -149,35 +158,6 @@ func (s *fileSensor) Run(ctx context.Context, out platform.Emitter) error {
 	return errors.Join(all...)
 }
 
-// tokenBucket is a simple rate limiter.
-type tokenBucket struct {
-	mu      sync.Mutex
-	rate    float64
-	burst   float64
-	tokens  float64
-	last    time.Time
-	dropped uint64
-	warned  time.Time
-}
-
-func (b *tokenBucket) allow() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := time.Now()
-	if b.last.IsZero() {
-		b.tokens = b.burst
-	} else {
-		b.tokens = min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.rate)
-	}
-	b.last = now
-	if b.tokens >= 1 {
-		b.tokens--
-		return true
-	}
-	b.dropped++
-	return false
-}
-
 func (s *fileSensor) gcDedupe(ctx context.Context) {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
@@ -193,12 +173,9 @@ func (s *fileSensor) gcDedupe(ctx context.Context) {
 				}
 			}
 			s.dmu.Unlock()
-			s.limiter.mu.Lock()
-			if d := s.limiter.dropped; d > 0 && time.Since(s.limiter.warned) > time.Minute {
+			if d := s.limiter.DroppedSince(time.Minute); d != nil {
 				s.env.Log.Warn("file sensor: rate limit reached, events dropped", "dropped", d)
-				s.limiter.dropped, s.limiter.warned = 0, time.Now()
 			}
-			s.limiter.mu.Unlock()
 		}
 	}
 }
@@ -228,7 +205,7 @@ func (s *fileSensor) emit(c fileChange, out platform.Emitter) {
 			return
 		}
 	}
-	if !s.limiter.allow() {
+	if !s.limiter.Allow(c.Path) {
 		return
 	}
 	out.Emit(s.changeEvent(c, now.UTC()))

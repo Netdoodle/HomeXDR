@@ -81,6 +81,26 @@ function Get-Sha256([byte[]]$data) {
   try { return ([BitConverter]::ToString($sha.ComputeHash($data)) -replace '-', '').ToLowerInvariant() }
   finally { $sha.Dispose() }
 }
+# Assert-AdminOnly fails unless only SYSTEM, Administrators and TrustedInstaller can change
+# a folder: the service runs as SYSTEM from it, so anyone else who can write there could
+# replace the agent. (The agent's own install step does the same for its ProgramData folder.)
+function Assert-AdminOnly([string]$path) {
+  $admins = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+  $creator = @('S-1-3-0', 'S-1-3-1') # CREATOR OWNER/GROUP: only passed on to what admins create
+  # Write/add file, append/add folder, write (extended) attributes, delete child, delete,
+  # change permissions, take ownership, generic all, generic write.
+  $writeMask = 0x500D0156
+  $acl = Get-Acl -LiteralPath $path
+  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($admins -notcontains $owner) { Fail "$path is owned by $owner, not SYSTEM or Administrators: use another -InstallDir" }
+  foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    $sid = $r.IdentityReference.Value
+    if ($r.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $admins -contains $sid -or $creator -contains $sid) { continue }
+    if (([int64]$r.FileSystemRights -band $writeMask) -ne 0) {
+      Fail "$path lets $sid change it, and the agent service runs as SYSTEM from there: use another -InstallDir or remove that permission"
+    }
+  }
+}
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('homexdr-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -110,6 +130,7 @@ try {
   $svc = Get-Service -Name 'HomeXDRAgent' -ErrorAction SilentlyContinue
   if ($svc -and $svc.Status -ne 'Stopped') { Stop-Service -Name 'HomeXDRAgent' -Force }
   New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+  Assert-AdminOnly $InstallDir
   $exe = Join-Path $InstallDir 'homexdr-agent.exe'
   Copy-Item -LiteralPath (Join-Path $tmp $bin) -Destination $exe -Force
   $agentArgs = @('install', '--server', $Server, '--token', $Token, '--ca-pin', $CaPin)

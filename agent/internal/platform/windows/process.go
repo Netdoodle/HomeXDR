@@ -16,6 +16,7 @@ import (
 	"github.com/Netdoodle/homexdr/agent/internal/platform"
 	"github.com/Netdoodle/homexdr/shared/api"
 	"github.com/Netdoodle/homexdr/shared/event"
+	"golang.org/x/sys/windows"
 )
 
 // maxHashBytes caps executable hashing (the same limit as the Linux sensor).
@@ -55,6 +56,10 @@ type processSensor struct {
 	// sawCmdLine is set once a 4688 record with a command line arrives, which proves
 	// the policy is on even if it could not be read.
 	sawCmdLine atomic.Bool
+
+	// net reads the details of programs started from network paths off the reader;
+	// nil in tests that build the sensor by hand.
+	net *netDetails
 }
 
 func newProcessSensor(cfg api.ProcessSensorConfig, env platform.Env) *processSensor {
@@ -83,6 +88,8 @@ func (s *processSensor) Run(ctx context.Context, out platform.Emitter) error {
 		h = newHasher(2)
 		defer h.stop()
 	}
+	s.net = newNetDetails(netDetailWorkers, netDetailQueue, netDetailTimeout, readNetDetails)
+	defer s.net.stop()
 	for {
 		sub, src, fb, err := s.open()
 		if err != nil {
@@ -231,14 +238,50 @@ func securityStatus(pol ProcessAudit, polErr error, sawCmdLine bool) (state, msg
 }
 
 // emit sends an event, hashing the executable of a start event first when configured
-// and the source gave no SHA-256.
+// and the source gave no SHA-256. Programs on network paths go to s.net, which also
+// reads the version resource the process mapper skipped for them.
 func (s *processSensor) emit(ev *event.Event, h *hasher, out platform.Emitter) {
 	p := ev.Process
-	if h == nil || ev.Event.Action != "exec" || p == nil || !filepath.IsAbs(p.Executable) || (p.Hash != nil && p.Hash.SHA256 != "") {
+	if ev.Event.Action != "exec" || p == nil || !filepath.IsAbs(p.Executable) {
+		out.Emit(ev)
+		return
+	}
+	wantHash := h != nil && (p.Hash == nil || p.Hash.SHA256 == "")
+	if onNetwork(p.Executable) {
+		if s.net != nil && (wantHash || p.PE == nil) {
+			s.net.submit(ev, out, wantHash, p.PE == nil)
+			return
+		}
+		if wantHash {
+			ev.Tags = append(ev.Tags, netPathNotHashed)
+		}
+		out.Emit(ev)
+		return
+	}
+	if !wantHash {
 		out.Emit(ev)
 		return
 	}
 	h.submit(ev, out)
+}
+
+// readNetDetails reads the hash and version resource of a program on a network path
+// (on a netDetails worker; it may block as long as the share takes).
+func readNetDetails(path string, hash, pe bool) (string, *event.PE) {
+	var sum string
+	if hash {
+		if f, err := os.Open(path); err == nil {
+			if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() && fi.Size() <= maxHashBytes {
+				sum, _ = fsutil.SHA256Open(f, maxHashBytes)
+			}
+			f.Close()
+		}
+	}
+	var v *event.PE
+	if pe {
+		v, _ = readVersionInfo(path)
+	}
+	return sum, v
 }
 
 // hasher computes executable SHA-256s off the event-reading path, with a cache, like
@@ -251,10 +294,11 @@ type hasher struct {
 }
 
 type hashJob struct {
-	f   *os.File
-	key fileKey
-	ev  *event.Event
-	out platform.Emitter
+	f     *os.File
+	key   fileKey
+	cache bool
+	ev    *event.Event
+	out   platform.Emitter
 }
 
 func newHasher(workers int) *hasher {
@@ -271,7 +315,9 @@ func (h *hasher) work() {
 	for j := range h.q {
 		if !h.stopping.Load() {
 			if sum, err := fsutil.SHA256Open(j.f, maxHashBytes); err == nil {
-				h.cache.put(j.key, sum)
+				if j.cache {
+					h.cache.put(j.key, sum)
+				}
 				setSHA256(j.ev, sum)
 			}
 		}
@@ -281,32 +327,37 @@ func (h *hasher) work() {
 }
 
 // submit adds the hash from the cache, or queues the event for a worker. The file is
-// opened now, so the hash is of what ran even if the file is replaced meanwhile. When
-// the workers are saturated the event goes out without a hash rather than blocking.
+// opened now and its cache key read from that handle, so the hash is of what ran even
+// if the file is replaced meanwhile. Files non-administrators can change are hashed
+// but never cached. When the workers are saturated the event goes out without a hash
+// rather than blocking. Callers keep network paths away from it (see emit).
 func (h *hasher) submit(ev *event.Event, out platform.Emitter) {
-	path := ev.Process.Executable
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() {
-		out.Emit(ev)
-		return
-	}
-	key := fileKeyOf(path, fi)
-	if sum, ok := h.cache.get(key); ok {
-		setSHA256(ev, sum)
-		out.Emit(ev)
-		return
-	}
-	if fi.Size() > maxHashBytes {
-		out.Emit(ev)
-		return
-	}
-	f, err := os.Open(path)
+	f, err := os.Open(ev.Process.Executable)
 	if err != nil {
 		out.Emit(ev)
 		return
 	}
+	ki, err := fileKeyOf(windows.Handle(f.Fd()))
+	if err != nil || ki.dir {
+		f.Close()
+		out.Emit(ev)
+		return
+	}
+	if ki.cache {
+		if sum, ok := h.cache.get(ki.key); ok {
+			f.Close()
+			setSHA256(ev, sum)
+			out.Emit(ev)
+			return
+		}
+	}
+	if ki.size > maxHashBytes {
+		f.Close()
+		out.Emit(ev)
+		return
+	}
 	select {
-	case h.q <- hashJob{f: f, key: key, ev: ev, out: out}:
+	case h.q <- hashJob{f: f, key: ki.key, cache: ki.cache, ev: ev, out: out}:
 	default:
 		f.Close()
 		out.Emit(ev)
@@ -318,11 +369,4 @@ func (h *hasher) stop() {
 	h.stopping.Store(true)
 	close(h.q)
 	h.wg.Wait()
-}
-
-func setSHA256(ev *event.Event, sum string) {
-	if ev.Process.Hash == nil {
-		ev.Process.Hash = &event.Hash{}
-	}
-	ev.Process.Hash.SHA256 = sum
 }

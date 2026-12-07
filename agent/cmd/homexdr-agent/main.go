@@ -128,6 +128,15 @@ func splitLabels(s string) []string {
 	return out
 }
 
+// secureInstallRoot lets the platform create or check the folder that holds its
+// default config and data (see platform.InstallRootSecurer).
+func secureInstallRoot(p platform.Platform, paths ...string) error {
+	if s, ok := p.(platform.InstallRootSecurer); ok {
+		return s.SecureInstallRoot(paths...)
+	}
+	return nil
+}
+
 // enrolledID returns the agent ID if the config at cfgPath points at an enrolled data dir.
 func enrolledID(p platform.Platform, cfgPath string) (config.Local, string, bool) {
 	local, err := config.Load(cfgPath)
@@ -156,6 +165,13 @@ func doEnroll(ctx context.Context, p platform.Platform, cfgPath string, f *enrol
 		if _, err := api.ParseUpdateKey(f.updateKey); err != nil {
 			return fmt.Errorf("--update-key: %w", err)
 		}
+	}
+	dataGuess := p.Paths().DataDir
+	if f.dataDir != "" {
+		dataGuess, _ = filepath.Abs(f.dataDir)
+	}
+	if err := secureInstallRoot(p, cfgPath, dataGuess); err != nil {
+		return err
 	}
 	_, oldID, enrolled := enrolledID(p, cfgPath)
 	if enrolled && !f.force {
@@ -246,6 +262,11 @@ func cmdInstall(p platform.Platform, args []string) error {
 	}
 	if *cfg != p.Paths().ConfigFile {
 		return fmt.Errorf("install always uses the default config path %s (the service reads it)", p.Paths().ConfigFile)
+	}
+	// Before anything is read from the program-data folder (an already enrolled agent
+	// skips doEnroll below).
+	if err := secureInstallRoot(p, *cfg, p.Paths().DataDir); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -390,6 +411,12 @@ func cmdRun(p platform.Platform, args []string) error {
 		log.Warn("update check", "err", err)
 	} else if restore {
 		return selfupdate.Exec(exe)
+	}
+	// Agents installed by earlier versions (and updated since) get their program-data
+	// folder locked down here; a folder that cannot be re-secured is reported, but the
+	// agent still runs.
+	if err := secureInstallRoot(p, *cfg, core.DataDir(local, p)); err != nil {
+		log.Warn("program-data folder", "err", err)
 	}
 	if ss, ok := p.(platform.StartupSetup); ok {
 		ss.StartupSetup(log)

@@ -64,10 +64,16 @@ func (c *lru[K, V]) put(k K, v V) {
 }
 
 // fileKey identifies file content cheaply: if none of these changed, the hash did not.
+// The change time is in it because a file's owner can put the size and modification
+// time back after changing the content, but cannot set the change time.
 type fileKey struct {
 	dev, ino uint64
 	size     int64
 	mtime    int64
+	ctime    int64
+	// writable is set for files the group or others may write: their hashes are never
+	// cached (see cacheable).
+	writable bool
 }
 
 func keyOf(fi os.FileInfo) (fileKey, bool) {
@@ -75,8 +81,13 @@ func keyOf(fi os.FileInfo) (fileKey, bool) {
 	if !ok {
 		return fileKey{}, false
 	}
-	return fileKey{dev: uint64(st.Dev), ino: st.Ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}, true
+	return fileKey{dev: uint64(st.Dev), ino: st.Ino, size: fi.Size(), mtime: fi.ModTime().UnixNano(),
+		ctime: st.Ctim.Nano(), writable: fi.Mode().Perm()&0o022 != 0}, true
 }
+
+// cacheable reports whether a hash for this key may be cached and reused: not for files
+// other users can write, whose content can change between two looks at the key.
+func (k fileKey) cacheable() bool { return !k.writable }
 
 // procSummary is what we remember about recently seen processes, to describe parents.
 type procSummary struct {
@@ -142,7 +153,9 @@ func (en *enricher) startHashers(n int, done <-chan struct{}) {
 					return
 				case j := <-en.hashQ:
 					if h, err := fsutil.SHA256Open(j.f, maxHashBytes); err == nil {
-						en.hashes.put(j.key, h)
+						if j.key.cacheable() {
+							en.hashes.put(j.key, h)
+						}
 						j.ev.Process.Hash = &event.Hash{SHA256: h}
 					}
 					j.f.Close()
@@ -281,7 +294,7 @@ func (en *enricher) emitExec(ev *event.Event, pid int64, hash bool, out platform
 		return
 	}
 	key, ok := keyOf(fi)
-	if ok {
+	if ok && key.cacheable() {
 		if h, hit := en.hashes.get(key); hit {
 			ev.Process.Hash = &event.Hash{SHA256: h}
 			out.Emit(ev)

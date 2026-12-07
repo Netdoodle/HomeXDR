@@ -24,6 +24,7 @@ import (
 	"github.com/Netdoodle/homexdr/agent/internal/commands"
 	"github.com/Netdoodle/homexdr/agent/internal/config"
 	"github.com/Netdoodle/homexdr/agent/internal/fileops"
+	"github.com/Netdoodle/homexdr/agent/internal/filerate"
 	"github.com/Netdoodle/homexdr/agent/internal/fsutil"
 	"github.com/Netdoodle/homexdr/agent/internal/identity"
 	"github.com/Netdoodle/homexdr/agent/internal/pipeline"
@@ -409,7 +410,14 @@ func (a *Agent) applySensors(ctx context.Context, cfg api.AgentConfig) {
 	paths := a.plat.Paths()
 	if cfg.FIM.Enabled {
 		specs = append(specs, supervisor.Spec{Sensor: fim.New(cfg.FIM, paths.FIMDefaults, a.dataDir, a.log), Key: fingerprint(cfg.FIM)})
+		// The file sensor never rate limits changes under integrity-monitored paths.
+		fimPaths := cfg.FIM.Paths
+		if len(fimPaths) == 0 {
+			fimPaths = paths.FIMDefaults
+		}
+		filerate.SetIntegrityPaths(fimPaths)
 	} else {
+		filerate.SetIntegrityPaths(nil)
 		disabled = append(disabled, api.SensorStatus{Name: "fim", Impl: event.ModuleFIM, State: api.SensorDisabled})
 	}
 	// The decoy sensor also runs when decoys are off: it then removes the decoy files it
