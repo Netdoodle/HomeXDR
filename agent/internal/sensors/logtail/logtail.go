@@ -6,9 +6,11 @@ package logtail
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,8 +28,9 @@ type Sensor struct {
 	offsets string
 	log     *slog.Logger
 
-	mu     sync.Mutex
-	events uint64
+	mu      sync.Mutex
+	events  uint64
+	refused map[string]string // path -> why it is not followed (a link a user could make)
 }
 
 // New returns the log tailing sensor; offsets are stored under dataDir.
@@ -42,7 +45,36 @@ func (s *Sensor) Name() string { return "logs" }
 func (s *Sensor) Status() api.SensorStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return api.SensorStatus{Name: "logs", Impl: event.ModuleLogfile, State: api.SensorRunning, Events: s.events}
+	st := api.SensorStatus{Name: "logs", Impl: event.ModuleLogfile, State: api.SensorRunning, Events: s.events}
+	if len(s.refused) > 0 {
+		paths := make([]string, 0, len(s.refused))
+		for p := range s.refused {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		st.State = api.SensorDegraded
+		st.Error = s.refused[paths[0]]
+		if len(paths) > 1 {
+			st.Error += fmt.Sprintf(" (and %d more files not followed for the same reason)", len(paths)-1)
+		}
+	}
+	return st
+}
+
+// noteRefused records a file not followed because of a link (err) or, with a nil err,
+// followed again.
+func (s *Sensor) noteRefused(path string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.refused, path)
+		return
+	}
+	if s.refused == nil {
+		s.refused = map[string]string{}
+	}
+	s.refused[path] = err.Error()
+	s.log.Warn("log source: not following a file reached through a link", "path", path, "err", err)
 }
 
 // Run follows all sources until ctx ends.
@@ -60,7 +92,7 @@ func (s *Sensor) Run(ctx context.Context, out platform.Emitter) error {
 		wg.Add(1)
 		go func(src api.LogSource) {
 			defer wg.Done()
-			t := &tail.Tailer{Patterns: []string{src.Path}, Offsets: offsets, Log: s.log}
+			t := &tail.Tailer{Patterns: []string{src.Path}, Offsets: offsets, Log: s.log, OnRefused: s.noteRefused}
 			err := t.Run(ctx, func(path string, line []byte) {
 				out.Emit(Parse(src, path, line))
 				s.mu.Lock()

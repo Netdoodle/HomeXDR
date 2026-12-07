@@ -7,6 +7,7 @@ package fim
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/Netdoodle/homexdr/agent/internal/fsutil"
 	"github.com/Netdoodle/homexdr/agent/internal/globs"
 	"github.com/Netdoodle/homexdr/agent/internal/platform"
+	"github.com/Netdoodle/homexdr/agent/internal/safefile"
 	"github.com/Netdoodle/homexdr/agent/internal/sensors/decoy"
 	"github.com/Netdoodle/homexdr/shared/api"
 	"github.com/Netdoodle/homexdr/shared/event"
@@ -60,9 +62,10 @@ type Sensor struct {
 	log      *slog.Logger
 	interval time.Duration
 
-	mu      sync.Mutex
-	lastErr string
-	events  uint64
+	mu       sync.Mutex
+	lastErr  string
+	linkNote string // files not hashed in the last scan because of links
+	events   uint64
 }
 
 // New builds the FIM sensor. defaults are used when cfg.Paths is empty; dataDir is
@@ -103,7 +106,10 @@ func (s *Sensor) Status() api.SensorStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := api.SensorStatus{Name: "fim", Impl: event.ModuleFIM, State: api.SensorRunning, Error: s.lastErr, Events: s.events}
-	if s.lastErr != "" {
+	if st.Error == "" {
+		st.Error = s.linkNote
+	}
+	if st.Error != "" {
 		st.State = api.SensorDegraded
 	}
 	return st
@@ -156,8 +162,25 @@ func (s *Sensor) ScanOnce(ctx context.Context, old *Baseline, out platform.Emitt
 	start := time.Now()
 	cur := Baseline{Roots: slices.Clone(s.roots), Entries: map[string]Entry{}}
 	var scanErr error
+	var nLinked int
+	var firstLinked error
+	noteLinked := func(err error) {
+		if nLinked++; firstLinked == nil {
+			firstLinked = err
+		}
+	}
+	defer func() {
+		note := ""
+		if nLinked > 0 {
+			note = fmt.Sprintf("%d files not hashed because a link a user could have made leads to them; first: %v", nLinked, firstLinked)
+			s.log.Warn("fim: " + note)
+		}
+		s.mu.Lock()
+		s.linkNote = note
+		s.mu.Unlock()
+	}()
 	for _, root := range s.roots {
-		if err := s.walk(ctx, root, old, cur.Entries); err != nil {
+		if err := s.walk(ctx, root, old, cur.Entries, noteLinked); err != nil {
 			scanErr = err
 		}
 		if ctx.Err() != nil {
@@ -240,7 +263,7 @@ func (s *Sensor) inRoots(p string) bool {
 
 var errTooMany = errors.New("fim: too many files under the configured paths; scan truncated")
 
-func (s *Sensor) walk(ctx context.Context, root string, old *Baseline, into map[string]Entry) error {
+func (s *Sensor) walk(ctx context.Context, root string, old *Baseline, into map[string]Entry, linked func(error)) error {
 	maxSize := s.cfg.MaxFileSize
 	if maxSize <= 0 {
 		maxSize = 64 << 20
@@ -284,13 +307,35 @@ func (s *Sensor) walk(ctx context.Context, root string, old *Baseline, into map[
 			if oe, had := old.Entries[p]; had && oe.SHA256 != "" && oe.Size == e.Size && oe.MTime == e.MTime &&
 				oe.CTime == e.CTime && oe.Inode == e.Inode {
 				e.SHA256 = oe.SHA256
-			} else if h, err := fsutil.SHA256File(p, maxSize); err == nil {
+			} else if h, err := hashFile(p, fi, maxSize); err == nil {
 				e.SHA256 = h
+			} else if errors.Is(err, safefile.ErrLink) {
+				// Recorded without a hash: changes still show in size and times.
+				linked(err)
 			}
 		}
 		into[p] = e
 		return nil
 	})
+}
+
+// hashFile hashes the file the walk saw at p. It is opened without following a link a
+// user could have put on the way (safefile.Open), and must be the same file the walk
+// recorded, so a file swapped for a link after the walk looked is not read.
+func hashFile(p string, seen os.FileInfo, max int64) (string, error) {
+	f, err := safefile.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(fi, seen) {
+		return "", fmt.Errorf("%s: replaced during the scan", p)
+	}
+	return fsutil.SHA256Open(f, max)
 }
 
 func entryFor(p string, fi os.FileInfo) (Entry, bool) {

@@ -348,6 +348,11 @@ sudo go test -run TestLiveDNSCapture ./internal/platform/darwin/   # live BPF DN
 The macOS parsers and the eslogger event mapping are tested on every OS; CI runs the live
 tests on Apple silicon and Intel runners.
 
+The tests of the label and link checks (`internal/safefile`, `internal/tail`,
+`internal/sensors/fim`, the `lineage` and `container` tests in `internal/platform/linux`)
+behave differently as root and as an ordinary user, and check both; run them both ways
+when you change those checks.
+
 The Windows live tests write records to the Application log as a normal user and check
 that a subscription receives them and that a saved bookmark resumes without duplicates or
 gaps. Run them from an elevated prompt to also run the sensor against the Security log or
@@ -435,6 +440,17 @@ homexdr-agent version
   server, not in the server. Leave them out to update by hand.
 - Everything else (sensors, filters, FIM paths, log files, batching, spool size) is the
   central config, set in the console and delivered with heartbeats.
+
+Log files and FIM paths are read without following a link that a user could have made.
+On Linux and macOS each folder on the way is opened without following links; a symbolic
+link is followed only when the folder it sits in is owned by root and writable by no one
+else, and a file with more than one hard link is not read in a folder others can write.
+On Windows a junction, mount point or symbolic link is followed only when SYSTEM,
+Administrators or TrustedInstaller owns it (hard links are not checked there). Normal files
+read as before. A log file refused this way is skipped and named in the `logs` sensor's
+status (degraded) until it is a plain file again; FIM records such a file without a hash and
+says how many it skipped in the `fim` sensor's status. This only matters when a log file or
+FIM path is in a folder a user can write.
 
 Every command is checked before it runs: Ed25519 signature with the command key pinned
 at enrollment, addressed to this agent, not expired, not seen before (the last 1000 IDs

@@ -79,6 +79,12 @@ Docker socket. Name and image lookups are Docker only; other runtimes give the I
 Processes on the host itself have no `container` fields, so a condition on them never matches
 the host.
 
+A cgroup counts as a container only when root owns its folder in the cgroup file system and
+every folder above it. With cgroup delegation (systemd user sessions) a user can make a cgroup
+named like `docker-<id>.scope` or `lxc.payload.<name>` and move their own processes into it;
+those processes stay on the host. Rootless containers (Podman or Docker run by a user) live in
+such user-owned cgroups and get no `container` fields either.
+
 To quiet what a container image does every time it starts, scope a suppression to the image
 and keep a process condition, for example `container.image.name` equals `binhex/arch-sonarr`
 with `process.command_line` starts with `sed -i -e "s~umask`. The image alone would also hide
