@@ -150,6 +150,21 @@ func catalog() []*Spec {
 				reportedDays(1),
 			},
 		},
+		{
+			ID: "kerberoast_sweep", Rule: "ad:kerberoast-sweep", Title: "Kerberoasting sweep",
+			About: "One account getting Kerberos service tickets, within minutes, for several user service accounts it never used before: Kerberoasting, including with AES tickets that look normal one by one. A ticket for a listed decoy account is critical. Needs the HomeXDR agent on every domain controller.",
+			Need:  needKerberos, run: runKerberoastSweep,
+			Thresholds: []Threshold{
+				{"min_services", "New service accounts", "Tickets for at least this many user service accounts the account had not used before, within the window, are reported.", defaultSweepServices, 2, 50},
+				{"window_minutes", "Minutes", "The new service accounts must all be asked for within this long.", defaultSweepMinutes, 1, 120},
+				{"history_days", "Days of history", "A service account the requesting account got a ticket for this many days before is routine and does not count.", defaultSweepHistoryDays, 2, 60},
+				reportedDays(1),
+			},
+			Lists: []ListDef{
+				{Key: "decoy_accounts", Label: "Decoy service accounts", Help: "One account per line: a user account with a service principal name that nothing uses. Any service ticket request for one is a critical alert.", Kind: "account"},
+				{Key: "ignore_accounts", Label: "Requesting accounts to leave out", Help: "One account per line, for an inventory or monitoring tool that asks for tickets for many services. Decoy accounts are still watched for them.", Kind: "account"},
+			},
+		},
 	}
 }
 

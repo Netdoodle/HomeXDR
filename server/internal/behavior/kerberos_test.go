@@ -249,4 +249,87 @@ func TestAccountTerms(t *testing.T) {
 	if got := accountTerms([]string{"a b-c"}); got != `(data.TargetUserName:a\ b\-c OR data.TargetUserName:a\ b\-c@*)` {
 		t.Fatalf("terms %s", got)
 	}
+	if got := fieldAccountTerms("data.ServiceName", []string{"x", "y"}); got != `(data.ServiceName:x OR data.ServiceName:x@* OR data.ServiceName:y OR data.ServiceName:y@*)` {
+		t.Fatalf("terms %s", got)
+	}
+}
+
+// --- pure logic -----------------------------------------------------------------------------
+
+func TestTicketRange(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	to := now.Add(-ticketSettle)
+	cases := []struct {
+		name      string
+		every     time.Duration
+		watermark string
+		from      time.Time
+		ok        bool
+	}{
+		{"first run, default interval", 0, "", to.Add(-defaultEvery), true},
+		{"first run, own interval", time.Hour, "", to.Add(-time.Hour), true},
+		{"from the watermark", 0, to.Add(-5 * time.Minute).Format(time.RFC3339Nano), to.Add(-5 * time.Minute), true},
+		{"bad watermark", 0, "yesterday", to.Add(-defaultEvery), true},
+		{"long outage, capped", 0, to.Add(-48 * time.Hour).Format(time.RFC3339Nano), to.Add(-10 * time.Hour), true},
+		{"nothing new", 0, to.Format(time.RFC3339Nano), to, false},
+		{"watermark ahead (clock moved back)", 0, to.Add(time.Hour).Format(time.RFC3339Nano), to.Add(time.Hour), false},
+	}
+	for _, c := range cases {
+		from, gotTo, ok := ticketRange(now, c.every, c.watermark, 10*time.Hour)
+		if !from.Equal(c.from) || !gotTo.Equal(to) || ok != c.ok {
+			t.Errorf("%s: %v..%v %v", c.name, from, gotTo, ok)
+		}
+	}
+}
+
+func TestTGTCovers(t *testing.T) {
+	t0 := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	wFrom, wTo := t0.Add(-10*time.Hour), t0.Add(tgtSkew)
+	h := func(x float64) time.Time { return t0.Add(time.Duration(x * float64(time.Hour))) }
+	cases := []struct {
+		name         string
+		spans        []tgtSpan
+		seen, unsure bool
+	}{
+		{"none", nil, false, false},
+		{"first inside", []tgtSpan{{h(-2), h(-2)}}, true, false},
+		{"last inside", []tgtSpan{{h(-20), h(-1)}}, true, false},
+		{"at the window start", []tgtSpan{{wFrom, wFrom}}, true, false},
+		{"at the window end", []tgtSpan{{wTo, wTo}}, false, false},
+		{"within the skew", []tgtSpan{{t0.Add(30 * time.Second), t0.Add(30 * time.Second)}}, true, false},
+		{"all before", []tgtSpan{{h(-20), h(-11)}}, false, false},
+		{"all after", []tgtSpan{{h(1), h(2)}}, false, false},
+		{"both sides", []tgtSpan{{h(-11), h(1)}}, false, true},
+		{"both sides, then inside", []tgtSpan{{h(-11), h(1)}, {h(-3), h(-3)}}, true, false},
+	}
+	for _, c := range cases {
+		if seen, unsure := tgtCovers(c.spans, wFrom, wTo); seen != c.seen || unsure != c.unsure {
+			t.Errorf("%s: seen %v unsure %v", c.name, seen, unsure)
+		}
+	}
+}
+
+func TestTicketUses(t *testing.T) {
+	r := func(user, transmitted, first, host string, n float64, src, svc string) row {
+		return row{"data.TargetUserName": user, "data.TransmittedServices": transmitted, "first": first, "n": n,
+			"sources": []any{src}, "services": []string{svc}, "host.id": host, "host.name": strings.ToUpper(host)}
+	}
+	uses := ticketUses([]row{
+		r("Administrator@"+realm, "-", "2026-11-05T12:00:10Z", "dc2", 2, "192.0.2.66", "cifs"),
+		r("administrator@"+realm, "", "2026-11-05T12:00:00Z", "dc1", 1, "192.0.2.67", "ldap"),
+		r("bob@"+realm, "-", "2026-11-05T11:59:00Z", "dc1", 1, "192.0.2.22", "cifs"),
+		r("WS01$@"+realm, "-", "2026-11-05T11:00:00Z", "dc1", 1, "192.0.2.30", "cifs"),
+		r("KRBTGT", "-", "2026-11-05T11:00:00Z", "dc1", 1, "192.0.2.31", "cifs"),
+		r("erin@"+realm, "HTTP/web01@"+realm, "2026-11-05T11:00:00Z", "dc1", 1, "192.0.2.32", "cifs"),
+		r("frank@"+realm, "-", "not a time", "dc1", 1, "192.0.2.33", "cifs"),
+		r("", "-", "2026-11-05T11:00:00Z", "dc1", 1, "192.0.2.34", "cifs"),
+	})
+	if len(uses) != 2 || uses[0].account != "bob" || uses[1].account != "administrator" {
+		t.Fatalf("uses %+v", uses)
+	}
+	a := uses[1]
+	if a.count != 3 || a.dcID != "dc1" || a.name != "administrator@"+realm ||
+		!slices.Equal(sortedKeys(a.sources), []string{"192.0.2.66", "192.0.2.67"}) || !slices.Equal(sortedKeys(a.service), []string{"cifs", "ldap"}) {
+		t.Fatalf("administrator %+v", a)
+	}
 }
