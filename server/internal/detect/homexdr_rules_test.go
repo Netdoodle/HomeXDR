@@ -45,6 +45,18 @@ func TestShippedRules(t *testing.T) {
 			Labels: labels,
 		}
 	}
+	// As the syslog Dropbear decoder builds them.
+	dropbear := func(action, outcome, user, ip, msg string) *event.Event {
+		ev := &event.Event{
+			Event:   event.Meta{Category: []string{event.CategoryAuthentication}, Action: action, Outcome: outcome, Module: event.ModuleSyslog, Dataset: "syslog.dropbear"},
+			Source:  &event.Endpoint{IP: ip, Port: 5000},
+			Message: msg,
+		}
+		if user != "" {
+			ev.User = &event.User{Name: user}
+		}
+		return ev
+	}
 	key := map[string]string{"ssh_key": "SHA256:abc"}
 	named := map[string]string{"ssh_key": "SHA256:abc", "ssh_key_name": "backup job"}
 
@@ -53,6 +65,9 @@ func TestShippedRules(t *testing.T) {
 		ev   *event.Event
 		want string // rule ID, or "" for no shipped rule
 	}{
+		{"dropbear login from internet", dropbear("ssh-login", event.OutcomeSuccess, "admin", "203.0.113.9", "Pubkey auth succeeded for 'admin' with ssh-ed25519 key SHA256:x from 203.0.113.9:5000"), "50843b3d-bf03-4724-91ab-1536d24ad20c"},
+		{"dropbear login from lan", dropbear("ssh-login", event.OutcomeSuccess, "admin", "192.168.1.10", "Pubkey auth succeeded for 'admin' with ssh-ed25519 key SHA256:x from 192.168.1.10:5000"), ""},
+		{"dropbear unknown user", dropbear("ssh-login-failed", event.OutcomeFailure, "", "192.168.1.44", "Login attempt for nonexistent user from 192.168.1.44:5000"), "a0285d79-dddd-4b90-81cd-51307e9cac54"},
 		{"nsenter host", proc("/usr/bin/nsenter", "nsenter -t 1 -m -u -i -n bash"), "12a41d04-9526-4f50-b148-7b3eff2c42b0"},
 		{"nsenter target=1", proc("/usr/bin/nsenter", "nsenter --target=1 --mount sh"), "12a41d04-9526-4f50-b148-7b3eff2c42b0"},
 		{"nsenter other pid", proc("/usr/bin/nsenter", "nsenter -t 12345 -n ip a"), ""},

@@ -3080,6 +3080,19 @@ route(
   },
   { role: "admin" },
 );
+route(
+  "PUT",
+  "/api/integrations/syslog/timezones",
+  ({ body }) => {
+    const b = obj(body) as { ip?: string; timezone?: string };
+    const timezone = b.timezone ?? "";
+    for (const s of integrations.syslog.sources) {
+      if (s.ip === b.ip) s.timezone = timezone;
+    }
+    return { ip: b.ip ?? "", timezone };
+  },
+  { role: "admin" },
+);
 registerHealthMocks(route);
 registerHealthCheckMocks(route);
 registerListMocks(route);

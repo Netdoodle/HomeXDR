@@ -43,3 +43,39 @@ func TestSyslogParserBinding(t *testing.T) {
 		t.Fatalf("after unbind %q", got)
 	}
 }
+
+func TestSyslogSenderZone(t *testing.T) {
+	c, srv := setup(t)
+	admin := newClient(t, srv)
+	if code, _ := admin.do("POST", "/api/setup", map[string]string{"username": "admin", "password": "a long enough password"}, true); code != 200 {
+		t.Fatalf("setup = %d", code)
+	}
+	c.Syslog.Seen("192.168.1.1", "router", "syslog")
+	for _, bad := range []string{"Mars/Base", "Local", "../../etc/passwd"} {
+		if code, body := admin.do("PUT", "/api/integrations/syslog/timezones", map[string]string{"ip": "192.168.1.1", "timezone": bad}, true); code != 400 {
+			t.Fatalf("zone %q = %d %v", bad, code, body)
+		}
+	}
+	if code, body := admin.do("PUT", "/api/integrations/syslog/timezones", map[string]string{"ip": "192.168.1.1", "timezone": "America/Chicago"}, true); code != 200 {
+		t.Fatalf("set = %d %v", code, body)
+	}
+	if loc := c.Syslog.Zone("192.168.1.1"); loc == nil || loc.String() != "America/Chicago" {
+		t.Fatalf("zone %v", loc)
+	}
+	_, body := admin.do("GET", "/api/integrations", nil, false)
+	sl, _ := body["syslog"].(map[string]any)
+	srcs, _ := sl["sources"].([]any)
+	if len(srcs) != 1 || srcs[0].(map[string]any)["timezone"] != "America/Chicago" || sl["server_timezone"] == "" {
+		t.Fatalf("integrations = %v", body)
+	}
+	c.LoadSyslogZones(context.Background())
+	if loc := c.Syslog.Zone("192.168.1.1"); loc == nil || loc.String() != "America/Chicago" {
+		t.Fatalf("after reload %v", loc)
+	}
+	if code, _ := admin.do("PUT", "/api/integrations/syslog/timezones", map[string]string{"ip": "192.168.1.1", "timezone": ""}, true); code != 200 {
+		t.Fatalf("clear = %d", code)
+	}
+	if loc := c.Syslog.Zone("192.168.1.1"); loc != nil {
+		t.Fatalf("after clear %v", loc)
+	}
+}

@@ -1,5 +1,5 @@
 // Package syslog receives syslog over UDP and TCP and decodes OPNsense/pfSense
-// filterlog, Suricata EVE JSON, Unbound and DHCP lease logs, sshd authentication lines and
+// filterlog, Suricata EVE JSON, Unbound and DHCP lease logs, sshd and Dropbear authentication lines and
 // generic messages into events.
 package syslog
 
@@ -26,8 +26,15 @@ type Message struct {
 var errNoPRI = errors.New("syslog: missing <PRI>")
 
 // Parse parses an RFC 5424 or RFC 3164 (BSD) message. now is used when the message has no
-// usable timestamp or no year.
-func Parse(raw string, now time.Time) (*Message, error) {
+// usable timestamp or no year. A BSD timestamp carries no zone and is read as server local
+// time; ParseIn reads it in the sender's zone instead.
+func Parse(raw string, now time.Time) (*Message, error) { return ParseIn(raw, now, time.Local) }
+
+// ParseIn is Parse with the zone a BSD timestamp is read in. loc nil means time.Local.
+func ParseIn(raw string, now time.Time, loc *time.Location) (*Message, error) {
+	if loc == nil {
+		loc = time.Local
+	}
 	raw = strings.TrimRight(raw, "\r\n\x00")
 	m := &Message{Raw: raw, Timestamp: now}
 	if !strings.HasPrefix(raw, "<") {
@@ -47,7 +54,7 @@ func Parse(raw string, now time.Time) (*Message, error) {
 	if strings.HasPrefix(rest, "1 ") {
 		parse5424(m, rest[2:], now)
 	} else {
-		parse3164(m, rest, now)
+		parse3164(m, rest, now, loc)
 	}
 	return m, nil
 }
@@ -114,7 +121,7 @@ var months = map[string]time.Month{
 	"Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
 }
 
-func parse3164(m *Message, s string, now time.Time) {
+func parse3164(m *Message, s string, now time.Time, loc *time.Location) {
 	// "Mmm dd hh:mm:ss " (dd may be space-padded), or an RFC 3339 timestamp some
 	// senders use instead.
 	if len(s) >= 16 && s[3] == ' ' && s[6] == ' ' && s[9] == ':' && s[12] == ':' {
@@ -124,7 +131,7 @@ func parse3164(m *Message, s string, now time.Time) {
 			mm, _ := strconv.Atoi(s[10:12])
 			ss, _ := strconv.Atoi(s[13:15])
 			year := now.Year()
-			t := time.Date(year, mon, day, hh, mm, ss, 0, time.Local)
+			t := time.Date(year, mon, day, hh, mm, ss, 0, loc)
 			if t.After(now.Add(24 * time.Hour)) { // December message received in January
 				t = t.AddDate(-1, 0, 0)
 			}

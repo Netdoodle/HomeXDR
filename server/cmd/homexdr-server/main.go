@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata" // sender time zones load even where the image has no zoneinfo
 
 	"golang.org/x/net/netutil"
 

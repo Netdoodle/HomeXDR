@@ -44,6 +44,27 @@ func decodeGeneric(m *Message) *event.Event {
 	return ev
 }
 
+// decodeUnparsed keeps a line that is not syslog (no valid <PRI>) as plain text. Nothing
+// is guessed from it: no host, app or severity, only the text and when it arrived.
+func decodeUnparsed(raw string, now time.Time) *event.Event {
+	raw = strings.TrimRight(raw, "\r\n\x00")
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	raw = truncate(raw, 16<<10)
+	return &event.Event{
+		ID:        event.NewID(),
+		Timestamp: now.UTC(),
+		Event: event.Meta{
+			Kind: event.KindEvent, Module: event.ModuleSyslog, Dataset: "syslog.unparsed",
+			Category: []string{event.CategoryHost}, Type: []string{event.TypeInfo},
+			Original: raw,
+		},
+		Message: raw,
+		Tags:    []string{"unparsed"},
+	}
+}
+
 var datasetRe = regexp.MustCompile(`[^a-z0-9_.-]+`)
 
 func sanitizeDataset(s string) string { return truncate(datasetRe.ReplaceAllString(s, "_"), 64) }

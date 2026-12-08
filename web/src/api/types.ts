@@ -1185,6 +1185,8 @@ export interface SyslogSource {
   count: number;
   /** The parser an admin bound this sender to; "" means auto-detect. */
   parser: string;
+  /** IANA zone the sender logs local time in; "" means the server's zone. */
+  timezone: string;
 }
 
 export interface SyslogParser {
@@ -1199,6 +1201,10 @@ export interface Integrations {
     received: number;
     parsed: number;
     failed: number;
+    /** Lines with no syslog header, kept as syslog.unparsed events. */
+    unparsed: number;
+    /** The zone a BSD timestamp is read in when a sender has none set. */
+    server_timezone: string;
     sources: SyslogSource[];
     parsers: SyslogParser[];
   };

@@ -280,6 +280,7 @@ func (h *Handler) integrations(w http.ResponseWriter, r *http.Request, _ *store.
 	writeJSON(w, http.StatusOK, map[string]any{"syslog": map[string]any{
 		"listening": s.Listening.Load(), "addr": s.Addr.Load(),
 		"received": s.Received.Load(), "parsed": s.Parsed.Load(), "failed": s.Failed.Load(),
+		"unparsed": s.Unparsed.Load(), "server_timezone": time.Local.String(),
 		"sources": s.Sources(), "parsers": syslog.Parsers(),
 	}, "netflow": h.netflowStats()})
 }
@@ -309,4 +310,27 @@ func (h *Handler) putSyslogBinding(w http.ResponseWriter, r *http.Request, u *st
 	}
 	h.c.Audit(r.Context(), u.Username, "syslog.parser.bind", ip, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"ip": ip, "parser": req.Parser})
+}
+
+// putSyslogZone sets the time zone a syslog sender logs in, or back to the server's own
+// when timezone is "".
+func (h *Handler) putSyslogZone(w http.ResponseWriter, r *http.Request, u *store.User) {
+	var req struct {
+		IP       string `json:"ip"`
+		Timezone string `json:"timezone"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	ip, err := h.c.SetSyslogZone(r.Context(), req.IP, req.Timezone)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	detail := "server zone"
+	if req.Timezone != "" {
+		detail = req.Timezone
+	}
+	h.c.Audit(r.Context(), u.Username, "syslog.timezone.set", ip, detail)
+	writeJSON(w, http.StatusOK, map[string]string{"ip": ip, "timezone": req.Timezone})
 }

@@ -853,6 +853,19 @@ function IntegrationsTab() {
     },
     onError: (e) => toast.error(e),
   });
+  const setZone = useMutation({
+    mutationFn: (v: { ip: string; timezone: string }) =>
+      api.setSyslogTimezone(v.ip, v.timezone),
+    onSuccess: (r) => {
+      toast.success(
+        r.timezone
+          ? `${r.ip} timestamps are read as ${r.timezone}`
+          : `${r.ip} timestamps use the server's zone again`,
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.integrations });
+    },
+    onError: (e) => toast.error(e),
+  });
   const settingsQ = useQuery({
     queryKey: queryKeys.serverSettings,
     queryFn: api.serverSettings,
@@ -897,6 +910,15 @@ function IntegrationsTab() {
                       : ""}
                   </span>
                 </div>
+                <div
+                  className="stat"
+                  title="Lines with no syslog header. They are kept as syslog.unparsed events with the raw text, so you can see what a sender is sending."
+                >
+                  <span className="label">Kept unparsed</span>
+                  <span className="value">
+                    {formatNumber(d.syslog.unparsed ?? 0)}
+                  </span>
+                </div>
               </div>
               {d.syslog.sources.length === 0 ? (
                 <EmptyState title="No syslog sources yet" compact>
@@ -913,6 +935,9 @@ function IntegrationsTab() {
                         <th>Decoder</th>
                         <th title="Pick a parser when auto-detection is wrong, or to name pfSense instead of OPNsense">
                           Parser
+                        </th>
+                        <th title="Most routers log local time with no zone. Set the zone a sender logs in so its events land at the right time.">
+                          Time zone
                         </th>
                         <th className="right">Messages</th>
                         <th>Last message</th>
@@ -950,6 +975,34 @@ function IntegrationsTab() {
                             ) : (
                               (d.syslog.parsers.find((p) => p.kind === s.parser)
                                 ?.label ?? "Auto-detect")
+                            )}
+                          </td>
+                          <td>
+                            {isAdmin ? (
+                              <select
+                                className="select"
+                                aria-label={`Time zone for ${s.ip}`}
+                                value={s.timezone ?? ""}
+                                disabled={setZone.isPending}
+                                onChange={(e) =>
+                                  setZone.mutate({
+                                    ip: s.ip,
+                                    timezone: e.target.value,
+                                  })
+                                }
+                              >
+                                <option value="">
+                                  Server ({d.syslog.server_timezone || "UTC"})
+                                </option>
+                                {zoneOptions(s.timezone).map((z) => (
+                                  <option key={z} value={z}>
+                                    {z}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              s.timezone ||
+                              `Server (${d.syslog.server_timezone || "UTC"})`
                             )}
                           </td>
                           <td className="right num">{formatNumber(s.count)}</td>
@@ -1253,4 +1306,17 @@ function AccountTab() {
       <TwoFactorCard />
     </div>
   );
+}
+
+// IANA zones the browser knows, with the sender's current one kept even if missing.
+function zoneOptions(current: string | undefined): string[] {
+  let zones: string[] = [];
+  try {
+    zones = Intl.supportedValuesOf("timeZone");
+  } catch {
+    zones = ["UTC"];
+  }
+  if (!zones.includes("UTC")) zones = ["UTC", ...zones];
+  if (current && !zones.includes(current)) zones = [current, ...zones];
+  return zones;
 }

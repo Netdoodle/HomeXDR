@@ -294,10 +294,14 @@ type SyslogStats struct {
 	Received  atomic.Uint64
 	Parsed    atomic.Uint64
 	Failed    atomic.Uint64
+	// Unparsed counts lines with no valid <PRI> header, kept as syslog.unparsed events.
+	Unparsed atomic.Uint64
 
 	mu       sync.Mutex
 	sources  map[string]*SyslogSource
 	bindings map[string]string // sender IP -> parser kind, see syslogbind.go
+	zones    map[string]string // sender IP -> IANA time zone, as saved
+	locs     map[string]*time.Location
 }
 
 // SyslogSource is one device sending syslog.
@@ -309,6 +313,8 @@ type SyslogSource struct {
 	Count    uint64    `json:"count"`
 	// Parser is the decoder an admin bound this sender to, "" when auto-detected.
 	Parser string `json:"parser"`
+	// Timezone is the zone an admin said the sender logs in, "" for the server's own.
+	Timezone string `json:"timezone"`
 }
 
 // NewSyslogStats returns empty stats.
@@ -345,6 +351,7 @@ func (s *SyslogStats) Sources() []SyslogSource {
 	for _, src := range s.sources {
 		v := *src
 		v.Parser = s.bindings[src.IP]
+		v.Timezone = s.zones[src.IP]
 		out = append(out, v)
 	}
 	return out
