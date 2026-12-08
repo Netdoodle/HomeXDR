@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Netdoodle/homexdr/agent/internal/fsutil"
 	"github.com/Netdoodle/homexdr/agent/internal/platform"
 )
 
@@ -23,25 +22,6 @@ func autorunRow(typ, location, name, command, user string, enabled bool) platfor
 		"type": typ, "location": location, "name": name, "command": command,
 		"user": user, "enabled": enabled, "signed": false,
 	}
-}
-
-// fileHash hashes a file with the shared cache (scripts and binaries named by entries).
-func fileHash(hc *lru[fileKey, string], p string) string {
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxHashBytes {
-		return ""
-	}
-	key, ok := keyOf(fi)
-	if ok && key.cacheable() {
-		if h, hit := hc.get(key); hit {
-			return h
-		}
-	}
-	h, err := fsutil.SHA256File(p, maxHashBytes)
-	if err == nil && ok && key.cacheable() {
-		hc.put(key, h)
-	}
-	return h
 }
 
 // commandBinary returns the program of a command line, for hashing.

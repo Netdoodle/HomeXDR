@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/Netdoodle/homexdr/agent/internal/collect"
-	"github.com/Netdoodle/homexdr/agent/internal/fsutil"
 	"github.com/Netdoodle/homexdr/agent/internal/platform"
 	"github.com/Netdoodle/homexdr/shared/communityid"
 )
@@ -84,25 +83,7 @@ func collectSystemInfo(ctx context.Context, _ map[string]string, emit func(platf
 
 // hashExe hashes a process's executable through /proc/<pid>/exe with a cache.
 func hashExe(hc *lru[fileKey, string], pid int64) string {
-	link := procPath(pid, "exe")
-	fi, err := os.Stat(link)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxHashBytes {
-		return ""
-	}
-	key, ok := keyOf(fi)
-	if ok && key.cacheable() {
-		if h, hit := hc.get(key); hit {
-			return h
-		}
-	}
-	h, err := fsutil.SHA256File(link, maxHashBytes)
-	if err != nil {
-		return ""
-	}
-	if ok && key.cacheable() {
-		hc.put(key, h)
-	}
-	return h
+	return fileHash(hc, procPath(pid, "exe"))
 }
 
 func collectProcesses(ctx context.Context, env platform.Env, hc *lru[fileKey, string], p map[string]string, emit func(platform.Row) error) error {

@@ -87,6 +87,9 @@ function Get-Sha256([byte[]]$data) {
 function Assert-AdminOnly([string]$path) {
   $admins = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
   $creator = @('S-1-3-0', 'S-1-3-1') # CREATOR OWNER/GROUP: only passed on to what admins create
+  # The installing account is an elevated administrator (checked at the top), and with UAC off
+  # or the built-in Administrator it owns what it creates, so its own SID counts as admin.
+  $admins += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   # Write/add file, append/add folder, write (extended) attributes, delete child, delete,
   # change permissions, take ownership, generic all, generic write.
   $writeMask = 0x500D0156
@@ -127,16 +130,37 @@ try {
 
   # 3. Install, enroll and start the service. A running agent is stopped first so its
   # binary can be replaced.
+  # The folder is checked before anything is stopped, so a refusal leaves a running agent alone.
+  # A folder this script creates gets an admin-only ACL; an existing one must already be safe.
   $svc = Get-Service -Name 'HomeXDRAgent' -ErrorAction SilentlyContinue
-  if ($svc -and $svc.Status -ne 'Stopped') { Stop-Service -Name 'HomeXDRAgent' -Force }
-  New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+  $wasRunning = $svc -and $svc.Status -ne 'Stopped'
+  if (-not (Test-Path -LiteralPath $InstallDir)) {
+    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+      $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (
+        (New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $InstallDir -AclObject $acl
+  }
   Assert-AdminOnly $InstallDir
-  $exe = Join-Path $InstallDir 'homexdr-agent.exe'
-  Copy-Item -LiteralPath (Join-Path $tmp $bin) -Destination $exe -Force
-  $agentArgs = @('install', '--server', $Server, '--token', $Token, '--ca-pin', $CaPin)
-  if ($Labels) { $agentArgs += @('--labels', $Labels) }
-  & $exe @agentArgs
-  if ($LASTEXITCODE -ne 0) { Fail "homexdr-agent install failed (exit code $LASTEXITCODE)" }
+  $installed = $false
+  try {
+    if ($wasRunning) { Stop-Service -Name 'HomeXDRAgent' -Force }
+    $exe = Join-Path $InstallDir 'homexdr-agent.exe'
+    Copy-Item -LiteralPath (Join-Path $tmp $bin) -Destination $exe -Force
+    $agentArgs = @('install', '--server', $Server, '--token', $Token, '--ca-pin', $CaPin)
+    if ($Labels) { $agentArgs += @('--labels', $Labels) }
+    & $exe @agentArgs
+    if ($LASTEXITCODE -ne 0) { Fail "homexdr-agent install failed (exit code $LASTEXITCODE)" }
+    $installed = $true
+  }
+  finally {
+    # A failed install must not leave a working agent stopped.
+    if (-not $installed -and $wasRunning) { Start-Service -Name 'HomeXDRAgent' -ErrorAction SilentlyContinue }
+  }
   Write-Host "homexdr: agent installed to $exe and enrolled"
 }
 finally {

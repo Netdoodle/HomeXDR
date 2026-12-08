@@ -131,26 +131,25 @@ func (s *processSensor) emit(ev *event.Event, out platform.Emitter) {
 		out.Emit(ev)
 		return
 	}
-	fi, err := os.Stat(ev.Process.Executable)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxHashBytes {
+	// One open file gives both the cache key and the content, so a rename or re-exec in
+	// between cannot file one file's hash under another's key.
+	f, key, err := openHashable(ev.Process.Executable)
+	if err != nil {
 		out.Emit(ev)
 		return
 	}
-	key, ok := keyOf(fi)
-	if ok && key.cacheable() {
+	if key.size > maxHashBytes {
+		f.Close()
+		out.Emit(ev)
+		return
+	}
+	if key.cacheable() {
 		if h, hit := s.hashes.get(key); hit {
+			f.Close()
 			ev.Process.Hash = &event.Hash{SHA256: h}
 			out.Emit(ev)
 			return
 		}
-	}
-	f, err := os.Open(ev.Process.Executable)
-	if err != nil || !ok {
-		if f != nil {
-			f.Close()
-		}
-		out.Emit(ev)
-		return
 	}
 	select {
 	case s.hashQ <- hashJob{f: f, key: key, ev: ev, out: out}:

@@ -20,24 +20,20 @@ option to require two-factor login for admins.
 
 ### Security reviews
 The agent's sensors and the integrations (host firewall, backup, notifications, DNS
-resolvers) were reviewed in November 2026 and the quick fixes are in. Found and still open:
-- **Labels a local user can forge.** On Linux the `maintenance`, `ssh_session`, `ssh_key`
-  and container labels are derived from a process's own arguments, name or cgroup, and
-  from log lines any user can write. They feed alert suppression, so they must come from
-  facts a user cannot set (root-owned sshd by path, runtime-owned cgroups). On Windows SSH
-  tagging trusts the image name `sshd.exe`, and `sshd-session.exe` is not recognised.
-- **The Windows program-data folder.** Only the data folder and the config file get a
-  locked-down ACL. The parent folder must be created, owned and protected by the installer,
-  which should refuse a folder someone else made first.
-- **Executable hash cache.** The cache key (file identity, size, modification time) can be
-  kept the same by the file's owner while the content changes. Add the change time (file
-  ID and USN on Windows) and do not cache files a user can write.
-- **File event rate limit.** One limit covers every path, so a flood in a temp folder can
-  hide a write to a system path. Limit per tree and never drop system paths.
-- **Network paths on Windows.** File details for a program started from a network share
-  are read on the event reader, which a slow share can stall.
-- **Links in tailed and integrity-monitored paths**, which only matters when an
-  administrator points them at a folder a user can write.
+resolvers) were reviewed in November 2026. The quick fixes, trusted-source labels, the
+Windows install-folder check, the hash cache (key and hash from one open handle, only
+root-owned files cached), per-tree file rate limits, network-path hashing on workers and
+link-safe opens are in. A follow-up review found these still open:
+- **Rate limiter flood.** A user can empty their own `persistence/<user>` bucket, and `/var`
+  is one bucket, so a world-writable folder there hides root's writes. Drops are only in
+  the sensor status: send the server an event and split `/var`.
+- **Maintenance label inheritance.** Children inherit it even when a non-root user can
+  write the script; Unraid's `appdata.backup` plugin ships mode 0777 files, so it gets no
+  label there (more alerts, not a lockout).
+- **Windows.** Compare `GetFinalPathNameByHandle` after opening in `safefile`; read version
+  info from the same handle as the cache key; open executables with `OPEN_REPARSE_POINT`
+  and `FILE_SHARE_DELETE`; run the re-secure walk after the service starts or with a
+  time budget, and report a refused root to the server.
 
 Reviews still to do:
 - the rest of the agent: the network sensors, software inventory, enrollment and self-update
