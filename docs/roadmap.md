@@ -76,6 +76,12 @@ that cannot be correlated. Firewalla, which has no syslog export, is read from i
 An admin can bind a sender to one parser under Settings → Integrations (for example to
 show pfSense instead of OPNsense, or to stop decoding a noisy device); a line that parser
 cannot read still goes through auto-detection.
+Dropbear, the SSH server on most routers and embedded devices, is decoded like OpenSSH, so
+the SSH login rules fire on it. Most routers log local time with no zone: an admin can set
+the zone each sender logs in on the same page, or its BSD timestamps are read in the
+server's zone (`TZ` in the container, UTC by default). Lines with no syslog `<PRI>` header
+are kept as `syslog.unparsed` events with the raw text and tag `unparsed`, nothing guessed
+from them, and counted on that page; only allowed senders reach this point.
 The goal is to bring in any source and join it to endpoint activity. Correlation already
 works on normalized fields (5-tuple, Community ID, IP/MAC, host name, user, DNS name,
 hash), so the work is getting every source into that schema. In phases:

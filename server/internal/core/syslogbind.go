@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/netip"
+	"time"
 
 	"github.com/Netdoodle/homexdr/server/internal/store"
 )
@@ -65,4 +66,87 @@ func (s *SyslogStats) Binding(ip string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.bindings[ip]
+}
+
+// BSD syslog timestamps carry no zone. Routers and many appliances log local time, so an
+// admin can name the zone a sender logs in; without one the server's own zone is used.
+const syslogZonesKey = "syslog.timezones"
+
+// LoadSyslogZones reads the saved sender time zones. The listener calls it when it starts.
+func (c *Core) LoadSyslogZones(ctx context.Context) {
+	m := map[string]string{}
+	if err := c.State.GetKV(ctx, syslogZonesKey, &m); err != nil && !errors.Is(err, store.ErrNotFound) {
+		c.Log.Warn("read syslog sender time zones", "err", err)
+	}
+	locs := map[string]*time.Location{}
+	for ip, name := range m {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			c.Log.Warn("syslog sender time zone", "ip", ip, "zone", name, "err", err)
+			continue
+		}
+		locs[ip] = loc
+	}
+	c.Syslog.mu.Lock()
+	c.Syslog.zones = m
+	c.Syslog.locs = locs
+	c.Syslog.mu.Unlock()
+}
+
+// SetSyslogZone sets the IANA time zone a sender logs in, or removes it when zone is "".
+func (c *Core) SetSyslogZone(ctx context.Context, ip, zone string) (string, error) {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return "", &ValidationError{Msg: "not an IP address: " + ip}
+	}
+	ip = a.Unmap().WithZone("").String()
+	var loc *time.Location
+	if zone != "" {
+		// LoadLocation also accepts "" and "Local", which would not mean a fixed zone.
+		if zone == "Local" || len(zone) > 64 {
+			return "", &ValidationError{Msg: "unknown time zone: " + zone}
+		}
+		if loc, err = time.LoadLocation(zone); err != nil {
+			return "", &ValidationError{Msg: "unknown time zone: " + zone}
+		}
+	}
+	s := c.Syslog
+	s.mu.Lock()
+	next := maps.Clone(s.zones)
+	s.mu.Unlock()
+	if next == nil {
+		next = map[string]string{}
+	}
+	if zone == "" {
+		delete(next, ip)
+	} else {
+		if _, ok := next[ip]; !ok && len(next) >= maxSyslogBindings {
+			return "", &ValidationError{Msg: "too many sender time zones"}
+		}
+		next[ip] = zone
+	}
+	if err := c.State.SetKV(ctx, syslogZonesKey, next); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.zones = next
+	locs := maps.Clone(s.locs)
+	if locs == nil {
+		locs = map[string]*time.Location{}
+	}
+	if loc == nil {
+		delete(locs, ip)
+	} else {
+		locs[ip] = loc
+	}
+	s.locs = locs
+	s.mu.Unlock()
+	return ip, nil
+}
+
+// Zone returns the time zone a sender logs in, or nil for the server's own.
+func (s *SyslogStats) Zone(ip string) *time.Location {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.locs[ip]
 }

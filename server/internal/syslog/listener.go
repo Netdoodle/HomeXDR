@@ -57,6 +57,7 @@ func (l *Listener) Run(ctx context.Context, addr string) error {
 		return err
 	}
 	l.c.LoadSyslogBindings(ctx)
+	l.c.LoadSyslogZones(ctx)
 	l.c.Syslog.Listening.Store(true)
 	l.c.Syslog.Addr.Store(addr)
 	l.c.Log.Info("syslog listening", "addr", addr)
@@ -202,18 +203,33 @@ func readLine(br *bufio.Reader) (string, error) {
 func (l *Listener) handle(ip, raw string) {
 	st := l.c.Syslog
 	st.Received.Add(1)
-	m, err := Parse(raw, time.Now())
+	now := time.Now()
+	m, err := ParseIn(raw, now, st.Zone(ip))
 	if err != nil {
-		st.Failed.Add(1)
+		// No valid <PRI>: keep the text as an unparsed event rather than lose it, so a
+		// sender that leaves the header off still shows what it sends. Only allowed
+		// sources get this far.
+		ev := decodeUnparsed(raw, now)
+		if ev == nil {
+			st.Failed.Add(1)
+			return
+		}
+		st.Unparsed.Add(1)
+		st.Seen(ip, "", "")
+		l.enqueue(item{src: ip, ev: ev})
 		return
 	}
 	ev, kind := DecodeAs(m, st.Binding(ip))
 	st.Parsed.Add(1)
 	st.Seen(ip, m.Hostname, kind)
+	l.enqueue(item{src: ip, name: m.Hostname, kind: kind, ev: ev})
+}
+
+func (l *Listener) enqueue(it item) {
 	select {
-	case l.in <- item{src: ip, name: m.Hostname, kind: kind, ev: ev}:
+	case l.in <- it:
 	default:
-		st.Failed.Add(1) // backpressure: drop rather than block the socket
+		l.c.Syslog.Failed.Add(1) // backpressure: drop rather than block the socket
 	}
 }
 

@@ -28,6 +28,7 @@ var decoders = []decoder{
 		return strings.HasPrefix(strings.TrimSpace(m.Msg), "{") && strings.Contains(m.Msg, `"event_type"`)
 	}, decode: decodeEVE},
 	{kind: "syslog", match: func(m *Message) bool { return m.AppName == "sshd" || strings.HasPrefix(m.AppName, "sshd-") }, decode: decodeSSHD},
+	{kind: "syslog", match: isDropbear, decode: decodeDropbear},
 	{kind: "unbound", label: "Unbound DNS", match: func(m *Message) bool { return m.AppName == "unbound" }, decode: decodeUnbound},
 	{kind: "dhcp", label: "DHCP server", match: func(m *Message) bool { return isDHCPApp(m.AppName) }, decode: decodeDHCP},
 	// CEF and LEEF name their vendor in the header, so they come before content guesses.

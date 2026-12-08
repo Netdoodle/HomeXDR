@@ -27,7 +27,9 @@ detection:
       - 'ssh_invalid_user'
     event.outcome: 'failure'
   selection_invalid:
-    Message|contains: 'invalid user'
+    Message|contains:
+      - 'invalid user'
+      - 'nonexistent user' # Dropbear
   selection_source:
     SourceIp|cidr:
       - '10.0.0.0/8'

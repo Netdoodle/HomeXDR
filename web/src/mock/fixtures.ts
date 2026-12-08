@@ -525,10 +525,12 @@ export const integrations: Integrations = {
     received: 184233,
     parsed: 183901,
     failed: 332,
+    unparsed: 18,
+    server_timezone: 'UTC',
     sources: [
-      { ip: '192.168.1.1', name: 'fw-opnsense', kind: 'opnsense', last_seen: ago(3 * SEC), count: 171022, parser: '' },
-      { ip: '192.168.1.2', name: 'ids', kind: 'suricata', last_seen: ago(4 * MIN), count: 12877, parser: '' },
-      { ip: '192.168.1.5', name: 'switch-core', kind: 'syslog', last_seen: ago(DAY + 2 * HOUR), count: 334, parser: '' },
+      { ip: '192.168.1.1', name: 'fw-opnsense', kind: 'opnsense', last_seen: ago(3 * SEC), count: 171022, parser: '', timezone: '' },
+      { ip: '192.168.1.2', name: 'ids', kind: 'suricata', last_seen: ago(4 * MIN), count: 12877, parser: '', timezone: '' },
+      { ip: '192.168.1.5', name: 'switch-core', kind: 'syslog', last_seen: ago(DAY + 2 * HOUR), count: 334, parser: '', timezone: 'Europe/Berlin' },
     ],
     parsers: [
       { kind: 'opnsense', label: 'OPNsense filterlog' },
