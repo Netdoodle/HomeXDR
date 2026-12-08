@@ -261,6 +261,12 @@ func under(p, prefix string) (string, bool) {
 	if rest, ok := strings.CutPrefix(p, prefix+"/"); ok {
 		return rest, true
 	}
+	// Native separator too: Windows paths use a backslash.
+	if sep := string(filepath.Separator); sep != "/" {
+		if rest, ok := strings.CutPrefix(p, prefix+sep); ok {
+			return rest, true
+		}
+	}
 	return "", false
 }
 
