@@ -540,6 +540,7 @@ export const integrations: Integrations = {
       { kind: 'dhcp', label: 'DHCP server' },
       { kind: 'cef', label: 'CEF' },
       { kind: 'leef', label: 'LEEF' },
+      { kind: 'zyxel', label: 'Zyxel access points / firewalls' },
       { kind: 'fortigate', label: 'Fortinet FortiGate' },
       { kind: 'paloalto', label: 'Palo Alto PAN-OS' },
       { kind: 'sophos', label: 'Sophos Firewall' },

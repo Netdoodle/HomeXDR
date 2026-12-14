@@ -34,6 +34,7 @@ var decoders = []decoder{
 	// CEF and LEEF name their vendor in the header, so they come before content guesses.
 	{kind: "cef", label: "CEF", match: matchCEF, decode: decodeCEF},
 	{kind: "leef", label: "LEEF", match: matchLEEF, decode: decodeLEEF},
+	{kind: "zyxel", vendor: "Zyxel", label: "Zyxel access points / firewalls", match: matchZyxel, decode: decodeZyxel},
 	{kind: "fortigate", vendor: "Fortinet", label: "Fortinet FortiGate", match: matchFortiGate, decode: decodeFortiGate},
 	{kind: "paloalto", vendor: "Palo Alto Networks", label: "Palo Alto PAN-OS", match: matchPaloAlto, decode: decodePaloAlto},
 	{kind: "sophos", vendor: "Sophos", label: "Sophos Firewall", match: matchSophos, decode: decodeSophos},
