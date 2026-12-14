@@ -82,6 +82,11 @@ the zone each sender logs in on the same page, or its BSD timestamps are read in
 server's zone (`TZ` in the container, UTC by default). Lines with no syslog `<PRI>` header
 are kept as `syslog.unparsed` events with the raw text and tag `unparsed`, nothing guessed
 from them, and counted on that page; only allowed senders reach this point.
+Zyxel access points and firewalls (the "VRPT/Syslog" format) are decoded too: logins to the
+device, Wi-Fi clients joining and leaving (by MAC, with SSID and signal), policy hits, traffic
+logs and statistics. Statistics and web logouts were checked against a real access point; the
+other wordings come from published samples. Failed device logins count toward the
+many-failed-logins rule.
 The goal is to bring in any source and join it to endpoint activity. Correlation already
 works on normalized fields (5-tuple, Community ID, IP/MAC, host name, user, DNS name,
 hash), so the work is getting every source into that schema. In phases:

@@ -135,8 +135,14 @@ func parse3164(m *Message, s string, now time.Time, loc *time.Location) {
 			if t.After(now.Add(24 * time.Hour)) { // December message received in January
 				t = t.AddDate(-1, 0, 0)
 			}
-			m.Timestamp = t
 			s = s[16:]
+			// Some devices add the year after the time.
+			if tok, rest := nextField(s); rest != "" && len(tok) == 4 && tok[:2] == "20" {
+				if y, err := strconv.Atoi(tok); err == nil {
+					t, s = time.Date(y, mon, day, hh, mm, ss, 0, loc), rest
+				}
+			}
+			m.Timestamp = t
 		}
 	} else if tok, rest := nextField(s); len(tok) >= 19 && tok[4] == '-' && tok[10] == 'T' {
 		if t, err := time.Parse(time.RFC3339Nano, tok); err == nil {
