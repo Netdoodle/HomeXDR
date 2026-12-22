@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -31,16 +32,17 @@ const (
 // disabled does not hold up the others.
 type eventlogSensor struct {
 	sensorState
-	env       platform.Env
-	cfg       api.EventLogConfig
-	processOn bool // the process sensor reports 4688/4689 and Sysmon 1, 5, 8, 10 and 25
+	env platform.Env
+	cfg api.EventLogConfig
+	// sensors says which other sensors run: their records are left out (channelQuery).
+	sensors api.SensorsConfig
 
 	chMu     sync.Mutex
 	problems map[string]string // channel → why it is not being read ("" = reading)
 }
 
-func newEventLogSensor(cfg api.EventLogConfig, processOn bool, env platform.Env) *eventlogSensor {
-	return &eventlogSensor{sensorState: sensorState{name: "eventlog"}, env: env, cfg: cfg, processOn: processOn}
+func newEventLogSensor(cfg api.EventLogConfig, sensors api.SensorsConfig, env platform.Env) *eventlogSensor {
+	return &eventlogSensor{sensorState: sensorState{name: "eventlog"}, env: env, cfg: cfg, sensors: sensors}
 }
 
 // Name returns "eventlog".
@@ -70,7 +72,7 @@ func (s *eventlogSensor) Run(ctx context.Context, out platform.Emitter) error {
 }
 
 func (s *eventlogSensor) runChannel(ctx context.Context, ch string, out platform.Emitter) {
-	query := channelQuery(ch, s.processOn)
+	query := channelQuery(ch, s.sensors)
 	bm := bookmarkFile(s.env.DataDir, "eventlog", ch)
 	readRetry := 5 * time.Second
 	for {
@@ -168,22 +170,48 @@ func normalizeChannels(in []string) []string {
 }
 
 // channelQuery leaves out records another sensor already reports (process creation and
-// exit, and Sysmon's cross-process events 8, 10 and 25, when the process sensor is on)
-// and a few that flood their log with little detection value: Windows Filtering Platform
-// connections (5156-5158, which the network sensor will cover), Credential Manager reads
-// (5379, logged constantly on Windows 11) and PowerShell console startup notices.
-func channelQuery(channel string, processOn bool) string {
+// exit, and Sysmon's cross-process events 8, 10 and 25, when the process sensor is on;
+// Sysmon's network, file, registry, DNS and image load events when the matching sensor
+// is on; DNS-Client's completed queries when the dns sensor is on), limits the
+// Application log to what matters, and drops a few that flood their log with little detection value: Windows Filtering
+// Platform connections (5156-5158; the network sensor reports connections from Sysmon),
+// Credential Manager reads (5379, logged constantly on Windows 11) and PowerShell console
+// startup notices.
+func channelQuery(channel string, sensors api.SensorsConfig) string {
 	var skip []int
 	switch strings.ToLower(strings.TrimSpace(channel)) {
+	case "application":
+		// Critical, error and warning records, plus crashes, hangs and installs, which
+		// are logged at Information level.
+		return "*[System[(Level=1 or Level=2 or Level=3) or Provider[@Name='Application Error' or " +
+			"@Name='Application Hang' or @Name='Windows Error Reporting' or @Name='MsiInstaller']]]"
+	case strings.ToLower(dnsClientChannel):
+		if sensors.DNS.Enabled {
+			skip = []int{dnsClientQueryDone}
+		}
 	case "security":
 		skip = []int{5156, 5157, 5158, 5379}
-		if processOn {
+		if sensors.Process.Enabled {
 			skip = append(skip, 4688, 4689)
 		}
 	case strings.ToLower(sysmonChannel):
-		if processOn {
+		if sensors.Process.Enabled {
 			skip = []int{1, 5, 8, 10, 25}
 		}
+		for _, k := range []struct {
+			kind string
+			on   bool
+		}{
+			{"network", sensors.Network.Enabled}, {"file", sensors.File.Enabled}, {"registry", sensors.Registry.Enabled},
+			{"dns", sensors.DNS.Enabled}, {"library", sensors.Library.Enabled},
+		} {
+			if k.on {
+				for _, id := range sysmonKindIDs[k.kind] {
+					skip = append(skip, int(id))
+				}
+			}
+		}
+		slices.Sort(skip)
 	case "microsoft-windows-powershell/operational":
 		// Console startup notices, three per PowerShell session.
 		skip = []int{40961, 40962, 53504}

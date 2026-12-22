@@ -24,13 +24,13 @@ import (
 //   - ssh_key: the SHA256 fingerprint of the key that session logged in with.
 //   - maintenance: "docker-update" when the process descends from Unraid's Docker update
 //     scripts, "appdata-backup" when from the appdata backup plugin (which stops and
-//     restarts every container).
+//     restarts every container). A descendant running something a user can write loses it.
 //
 // The labels feed alert suppression, so each comes only from facts an unprivileged user
 // cannot set, never from a process name, argv or log text alone (lineage_trust.go):
 // sshd is known by a real UID of root and a root-owned sshd program, a maintenance
-// script by a root process running a root-owned script, and the key by sshd's own log
-// record.
+// script by a root process running a script only root can write, and the key by sshd's own
+// log record.
 //
 // The ancestry is walked once per process and cached, so it costs a few /proc reads
 // for processes HomeXDR has not seen start.
@@ -40,29 +40,29 @@ type origin struct {
 	sshd        bool  // the process itself is one of sshd's (sshdTrusted)
 	sshSession  int64 // per-connection sshd PID it descends from
 	maintenance string
+	script      string // the script that earned maintenance
 }
 
 // procFacts is what lineage learns from a process itself.
 type procFacts struct {
 	sshd        bool   // sshdTrusted
-	maintenance string // maintenanceOf
+	maintenance string // earned (maintenanceOf) or kept from the parent (keepsMaintenance)
+	script      string // the script that earned it
 }
 
 // isSSHD reports sshd's process names, including OpenSSH 10's pre-auth helper. A name
 // proves nothing by itself (any program can be called sshd): see sshdTrusted.
 func isSSHD(comm string) bool { return comm == "sshd" || comm == "sshd-session" || comm == "sshd-auth" }
 
-// combine derives a process's origin from its parent's.
+// combine derives a process's origin from its parent's. The maintenance label is not
+// passed on here: factsOf decides whether the process keeps it.
 func combine(parent origin, parentKnown bool, pid int64, f procFacts) origin {
-	o := origin{sshSession: parent.sshSession, maintenance: parent.maintenance}
+	o := origin{sshSession: parent.sshSession, maintenance: f.maintenance, script: f.script}
 	if f.sshd {
 		o.sshd = true
 		if parentKnown && parent.sshd && parent.sshSession == 0 {
 			o.sshSession = pid // the first sshd below the listener: the session
 		}
-	}
-	if o.maintenance == "" {
-		o.maintenance = f.maintenance
 	}
 	return o
 }
@@ -84,7 +84,7 @@ func (en *enricher) procOrigin(pid int64, depth int) (origin, bool) {
 	if st.PPID > 1 && depth < maxLineage {
 		parent, known = en.procOrigin(st.PPID, depth+1)
 	}
-	o := combine(parent, known, pid, factsOf(parent, pid, st.Comm, 0, false, func() []string { return readCmdline(pid) }))
+	o := combine(parent, known, pid, factsOf(parent, pid, st.Comm, 0, false, programOf(pid)))
 	en.origins.put(key, o)
 	return o, true
 }
@@ -104,7 +104,7 @@ func (en *enricher) labelLineage(ev *event.Event, pi *procInfo) {
 			parent, known = en.procOrigin(pi.PPID, 1)
 		}
 	}
-	o := combine(parent, known, pi.PID, factsOf(parent, pi.PID, pi.Comm, pi.UID, pi.HasCreds, func() []string { return pi.Args }))
+	o := combine(parent, known, pi.PID, factsOf(parent, pi.PID, pi.Comm, pi.UID, pi.HasCreds, program{exe: pi.program(), cwd: pi.Cwd, args: pi.Args}))
 	en.origins.put(ev.Process.EntityID, o)
 	if o.sshSession == 0 && o.maintenance == "" {
 		return

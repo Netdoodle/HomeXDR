@@ -21,7 +21,7 @@ func TestAgentConfigDecoyDefaults(t *testing.T) {
 	c := &Core{State: st}
 
 	def := c.AgentConfig(ctx)
-	if !def.Decoys.Enabled || def.Decoys.CheckIntervalSec != 60 || def.Version != 5 || !def.Sysmon.Enabled || !reflect.DeepEqual(def.Decoys.Files, api.DefaultDecoyFiles()) {
+	if !def.Decoys.Enabled || def.Decoys.CheckIntervalSec != 60 || def.Version != 6 || !def.Sysmon.Enabled || !reflect.DeepEqual(def.Decoys.Files, api.DefaultDecoyFiles()) {
 		t.Fatalf("default: %+v version %d", def.Decoys, def.Version)
 	}
 
@@ -98,7 +98,7 @@ func TestAgentConfigOldExtraPaths(t *testing.T) {
 		t.Fatalf("files:\n%+v\nwant\n%+v", cfg.Decoys.Files, want)
 	}
 	// With a files list the version is served as stored.
-	cur := ParseAgentConfig([]byte(`{"version":12,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true}}`))
+	cur := ParseAgentConfig([]byte(`{"version":12,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true},"sensors":{"applog":{"enabled":true}}}`))
 	if cur.Version != 12 || len(cur.Decoys.Files) != 0 {
 		t.Fatalf("current config: %+v version %d", cur.Decoys, cur.Version)
 	}
@@ -114,8 +114,8 @@ func TestAgentConfigSysmonDefault(t *testing.T) {
 	}{
 		{`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]}}`, true, 21},
 		{`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":null}`, true, 21},
-		{`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":false}}`, false, 20},
-		{`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true}}`, true, 20},
+		{`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":false},"sensors":{"applog":{"enabled":true}}}`, false, 20},
+		{`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true},"sensors":{"applog":{"enabled":true}}}`, true, 20},
 		// Neither decoys nor sysmon: both defaults, one version step.
 		{`{"version":20}`, true, 21},
 	}
@@ -124,5 +124,52 @@ func TestAgentConfigSysmonDefault(t *testing.T) {
 		if cfg.Sysmon.Enabled != c.on || cfg.Version != c.version {
 			t.Errorf("%s: sysmon %v version %d, want %v %d", c.raw, cfg.Sysmon.Enabled, cfg.Version, c.on, c.version)
 		}
+	}
+}
+
+func TestAppLogConfig(t *testing.T) {
+	// A config saved before the app log existed gets the default, one version up.
+	cfg := ParseAgentConfig([]byte(`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true},"sensors":{}}`))
+	if !cfg.Sensors.AppLog.Enabled || cfg.Sensors.AppLog.Level != "error" || cfg.Version != 21 {
+		t.Errorf("old config: %+v version %d", cfg.Sensors.AppLog, cfg.Version)
+	}
+	cfg = ParseAgentConfig([]byte(`{"version":20,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true},"sensors":{"applog":{"enabled":false}}}`))
+	if cfg.Sensors.AppLog.Enabled || cfg.Version != 20 {
+		t.Errorf("saved off: %+v version %d", cfg.Sensors.AppLog, cfg.Version)
+	}
+
+	ok := api.AppLogConfig{Level: "fault", Subsystems: []string{"com.example.app"}, Exclude: []string{"example_d"}, MaxPerMinute: 10000}
+	if err := validateAppLog(ok); err != nil {
+		t.Errorf("valid: %v", err)
+	}
+	for _, bad := range []api.AppLogConfig{
+		{Level: "debug"},
+		{Subsystems: []string{`a" OR 1==1`}},
+		{Exclude: []string{""}},
+		{Exclude: []string{"-x"}},
+		{Subsystems: make([]string, 65)},
+		{MaxPerMinute: -1},
+		{MaxPerMinute: 10001},
+	} {
+		var ve *ValidationError
+		if err := validateAppLog(bad); !errors.As(err, &ve) {
+			t.Errorf("%+v: err %v", bad, err)
+		}
+	}
+}
+
+func TestParseAgentConfigAddsApplicationChannelToOldConfigs(t *testing.T) {
+	old := `{"version":7,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true},` +
+		`"sensors":{"eventlog":{"enabled":true,"channels":["Security","System"]}}}`
+	cfg := ParseAgentConfig([]byte(old))
+	if !hasChannel(cfg.Sensors.EventLog.Channels, "Application") || !cfg.Sensors.AppLog.Enabled {
+		t.Fatalf("old config not migrated: %+v %+v", cfg.Sensors.EventLog, cfg.Sensors.AppLog)
+	}
+	// A config saved after the app log keeps its own channel list, even without Application.
+	cur := `{"version":8,"decoys":{"enabled":true,"check_interval_sec":60,"files":[]},"sysmon":{"enabled":true},` +
+		`"sensors":{"applog":{"enabled":true},"eventlog":{"enabled":true,"channels":["Security"]}}}`
+	cfg = ParseAgentConfig([]byte(cur))
+	if hasChannel(cfg.Sensors.EventLog.Channels, "Application") {
+		t.Fatalf("Application added to a current config: %v", cfg.Sensors.EventLog.Channels)
 	}
 }

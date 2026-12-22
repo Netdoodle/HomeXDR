@@ -113,9 +113,17 @@ func TestMaintenanceRealScript(t *testing.T) {
 	if err := os.WriteFile(script, []byte("<?php\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"/usr/bin/php", script}
+	exe := filepath.Join(dir, "php")
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prog := program{exe: exe, cwd: "/", args: []string{"/usr/bin/php", script}}
+	maintenanceOf := func(uid uint32) string {
+		l, _ := maintenanceOf(1, uid, true, prog)
+		return l
+	}
 	uid := uint32(os.Getuid())
-	if l := maintenanceOf(1, uid, true, args); l != "" {
+	if l := maintenanceOf(uid); l != "" {
 		t.Fatalf("a script under /tmp counted: %q", l)
 	}
 	trustDirs(t)
@@ -123,16 +131,37 @@ func TestMaintenanceRealScript(t *testing.T) {
 	if uid == 0 {
 		want = "appdata-backup"
 	}
-	if l := maintenanceOf(1, uid, true, args); l != want {
+	if l := maintenanceOf(uid); l != want {
 		t.Fatalf("uid %d: label %q, want %q", uid, l, want)
 	}
-	if err := os.Chmod(script, 0o666); err != nil {
-		t.Fatal(err)
+	keeps := func() bool { return keepsMaintenance(script, prog) }
+	if keeps() != (uid == 0) {
+		t.Fatalf("uid %d: a child keeps the label: %v", uid, keeps())
 	}
-	if l := maintenanceOf(1, 0, true, args); l != "" {
-		t.Fatalf("a script anyone can write counted: %q", l)
+	for _, c := range []struct {
+		path string
+		mode os.FileMode
+		back os.FileMode
+	}{{script, 0o777, 0o644}, {script, 0o664, 0o644}, {exe, 0o775, 0o755}} {
+		if err := os.Chmod(c.path, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		if l := maintenanceOf(0); l != "" || keeps() {
+			t.Fatalf("%s with mode %o: label %q, kept by a child %v", c.path, c.mode, l, keeps())
+		}
+		if err := os.Chmod(c.path, c.back); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The folder's own permissions count too.
+	safefile.RootWrites = strictRootWrites
+	if l := maintenanceOf(0); l != "" || keeps() {
+		t.Fatalf("below a folder anyone can write: label %q, kept by a child %v", l, keeps())
 	}
 }
+
+// strictRootWrites is safefile.RootWrites as shipped, which trustDirs replaces.
+var strictRootWrites = safefile.RootWrites
 
 func TestLoginLineChecks(t *testing.T) {
 	logf := keyWaitSetup(t)
@@ -321,5 +350,7 @@ func trustDirs(t *testing.T) {
 	t.Helper()
 	old := safefile.DirTrusted
 	safefile.DirTrusted = func(st *unix.Stat_t) bool { return st.Mode&unix.S_IFMT == unix.S_IFDIR || old(st) }
-	t.Cleanup(func() { safefile.DirTrusted = old })
+	oldWrites := safefile.RootWrites
+	safefile.RootWrites = func(st *unix.Stat_t) bool { return st.Mode&unix.S_IFMT == unix.S_IFDIR || oldWrites(st) }
+	t.Cleanup(func() { safefile.DirTrusted, safefile.RootWrites = old, oldWrites })
 }

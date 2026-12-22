@@ -412,26 +412,35 @@ func cmdRun(p platform.Platform, args []string) error {
 	} else if restore {
 		return selfupdate.Exec(exe)
 	}
-	// Agents installed by earlier versions (and updated since) get their program-data
-	// folder locked down here; a folder that cannot be re-secured is reported, but the
-	// agent still runs.
-	if err := secureInstallRoot(p, *cfg, core.DataDir(local, p)); err != nil {
-		log.Warn("program-data folder", "err", err)
-	}
-	if ss, ok := p.(platform.StartupSetup); ok {
-		ss.StartupSetup(log)
-	}
 	a, err := core.Load(p, *cfg, log)
 	if err != nil {
+		// The agent will not run to do it (see below).
+		if serr := secureInstallRoot(p, *cfg, core.DataDir(local, p)); serr != nil {
+			log.Warn("program-data folder", "err", serr)
+		}
 		return err
 	}
-	handled, err := p.Service().RunAsService(a.Run)
+	run := func(ctx context.Context) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		// Agents installed by earlier versions (and updated since) get their program-data
+		// folder locked down here, while the agent runs: Windows gives a service 30
+		// seconds to start, and checking a large folder can take longer.
+		go func() {
+			a.SecureInstallRoot(ctx)
+			if ss, ok := p.(platform.StartupSetup); ok && ctx.Err() == nil {
+				ss.StartupSetup(log)
+			}
+		}()
+		return a.Run(ctx)
+	}
+	handled, err := p.Service().RunAsService(run)
 	if handled {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = a.Run(ctx)
+	err = run(ctx)
 	if errors.Is(err, core.ErrRestart) {
 		stop()
 		return selfupdate.Exec(exe)

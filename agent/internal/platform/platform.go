@@ -148,8 +148,20 @@ type HostSetup interface {
 // "sysmon", whether the host's Sysmon setting is on or off: on, it installs and configures
 // Sysmon where it may; off, it undoes only what HomeXDR changed. It emits no events; its
 // status says what it did.
+//
+// events says which sensors besides the process sensor are on, so that HomeXDR's Sysmon
+// configuration logs only what is read.
 type SysmonManager interface {
-	SysmonSensor(enabled bool, env Env) Sensor
+	SysmonSensor(enabled bool, events SysmonEvents, env Env) Sensor
+}
+
+// SysmonEvents lists the sensors that read Sysmon events besides the process sensor.
+type SysmonEvents struct {
+	Network  bool `json:"network,omitempty"`
+	File     bool `json:"file,omitempty"`
+	Registry bool `json:"registry,omitempty"`
+	DNS      bool `json:"dns,omitempty"`
+	Library  bool `json:"library,omitempty"`
 }
 
 // StartupSetup is optionally implemented by a Platform that completes host setup for

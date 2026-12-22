@@ -22,7 +22,7 @@ type sysmonPlatform struct {
 	built []bool
 }
 
-func (p *sysmonPlatform) SysmonSensor(enabled bool, _ platform.Env) platform.Sensor {
+func (p *sysmonPlatform) SysmonSensor(enabled bool, _ platform.SysmonEvents, _ platform.Env) platform.Sensor {
 	p.mu.Lock()
 	p.built = append(p.built, enabled)
 	p.mu.Unlock()

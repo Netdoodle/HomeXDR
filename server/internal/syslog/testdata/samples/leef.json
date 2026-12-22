@@ -1,0 +1,24 @@
+{
+  "vendor": "Generic",
+  "product": "Any LEEF 1.0 sender",
+  "source": "Synthetic line in the LEEF 1.0 format",
+  "samples": [
+    {
+      "name": "allowed outbound connection",
+      "line": "<13>Mar  1 10:00:00 gw LEEF:1.0|Example Corp|Gateway|3.0|traffic|src=192.168.1.10\tdst=203.0.113.5\tsrcPort=51234\tdstPort=443\tproto=6\taction=allow\tsrcBytes=100\tdstBytes=900\tusrName=bob",
+      "kind": "leef",
+      "recognised": true,
+      "fields": {
+        "event.module": "firewall",
+        "event.action": "pass",
+        "event.type": "connection,allowed",
+        "source.ip": "192.168.1.10",
+        "destination.ip": "203.0.113.5",
+        "destination.port": "443",
+        "network.bytes": "1000",
+        "user.name": "bob",
+        "observer.vendor": "Example Corp"
+      }
+    }
+  ]
+}

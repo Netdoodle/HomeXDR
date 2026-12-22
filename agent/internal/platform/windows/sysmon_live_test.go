@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Netdoodle/homexdr/agent/internal/platform"
 	"github.com/Netdoodle/homexdr/shared/api"
 )
 
@@ -44,7 +45,7 @@ func TestSysmonLive(t *testing.T) {
 		return
 	}
 	dir := t.TempDir()
-	m := newSysmonManager(dir)
+	m := newSysmonManager(dir, platform.SysmonEvents{Network: true, File: true, Registry: true, DNS: true})
 	m.backupPath = filepath.Join(dir, sysmonBackupName)
 	if r := m.classify(inst, nil); r != rulesNone {
 		t.Fatalf("Sysmon has rules (%s): not touching it", r)

@@ -45,15 +45,22 @@ var decoders = []decoder{
 // Decode turns a syslog message into an event. kind reports what was recognized, for
 // example "opnsense", "fortigate", "unbound" or, when nothing matched, "syslog".
 func Decode(m *Message) (ev *event.Event, kind string) {
+	ev, kind, _ = decodeAuto(m)
+	return ev, kind
+}
+
+// decodeAuto is Decode that also reports whether a decoder recognised the line; false
+// means it was kept as a plain syslog line.
+func decodeAuto(m *Message) (ev *event.Event, kind string, recognised bool) {
 	for _, d := range decoders {
 		if !d.match(m) {
 			continue
 		}
 		if ev := d.decode(m); ev != nil {
-			return ev, d.kind
+			return ev, d.kind, true
 		}
 	}
-	return decodeGeneric(m), "syslog"
+	return decodeGeneric(m), "syslog", false
 }
 
 // PlainParser is the binding that turns decoding off: every line is kept as plain syslog.
@@ -90,21 +97,29 @@ func IsParser(kind string) bool {
 // understand goes through auto-detection, since one device often sends several formats
 // (a FortiGate's system events next to its traffic log, for example).
 func DecodeAs(m *Message, parser string) (ev *event.Event, kind string) {
+	ev, kind, _ = DecodeFor(m, parser)
+	return ev, kind
+}
+
+// DecodeFor is DecodeAs that also reports whether a decoder recognised the line. A line
+// kept as plain syslog, including every line of a sender bound to PlainParser, is not
+// recognised. The listener counts these per sender (parser coverage and drift).
+func DecodeFor(m *Message, parser string) (ev *event.Event, kind string, recognised bool) {
 	switch parser {
 	case "":
-		return Decode(m)
+		return decodeAuto(m)
 	case PlainParser:
-		return decodeGeneric(m), "syslog"
+		return decodeGeneric(m), "syslog", false
 	}
 	for _, d := range decoders {
 		if d.kind == parser && d.label != "" {
 			if ev := d.decode(m); ev != nil {
-				return ev, d.kind
+				return ev, d.kind, true
 			}
 			break
 		}
 	}
-	return Decode(m)
+	return decodeAuto(m)
 }
 
 // vendorFor names the appliance vendor for a kind, or "" for kinds that are not devices.

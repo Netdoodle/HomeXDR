@@ -52,8 +52,12 @@ them decides a label alone:
   remove a key, or win a race against sshd for their own session (see below).
 - **`ssh_key`, Windows:** only records Windows says OpenSSH's server process wrote.
 - **`maintenance`:** a process running as root whose first arguments name the update or backup script
-  by its full path, and that script is a root-owned file in root-owned folders. A user running the same
-  script, or a command line that merely mentions the path, gets no label.
+  by its full path. The script and the program running it must be owned by root and not writable by any
+  group or by others, and so must every folder above them. A user running the same script, or a command
+  line that merely mentions the path, gets no label. What the script starts gets the label too, unless a
+  child runs a program or a script that fails the same check (a backup hook with mode 0777, say) or the
+  agent cannot tell what it runs; its own children then have none either. That means more alerts, never
+  a blocked process.
 - **macOS:** the unified log fallback reads sshd, sudo and su records only from the system's own
   programs (`/usr/sbin`, `/usr/bin`, `/usr/libexec`).
 

@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,7 +35,9 @@ import (
 
 // Sysmon management (docs/sysmon.md). With the host's "Sysmon events" setting on, the
 // agent makes sure Sysmon logs what the process sensor maps (procmap.go): process start
-// and exit, remote threads, process access and process tampering.
+// and exit, remote threads, process access and process tampering; and, for the sensors
+// that are on, what the telemetry sensors map (sysmonmap.go): network connections, file
+// and registry changes, DNS queries and image and driver loads.
 //
 //   - Sysmon not installed: where Windows has the Sysmon optional feature (Windows 11),
 //     the agent turns it on with DISM (never downloading anything) and installs Sysmon
@@ -71,8 +74,25 @@ const (
 	rulesForeign = "foreign" // someone else's configuration
 )
 
-// sysmonEventsNote names what HomeXDR's configuration logs, for status messages.
-const sysmonEventsNote = "events 1, 5, 8, 10 and 25"
+// sysmonEventIDs lists the events HomeXDR's configuration logs, for status messages.
+func sysmonEventIDs(ev platform.SysmonEvents, schema string) []uint32 {
+	ids := []uint32{1, 5, 8, 10, 25}
+	add := func(on bool, kind string) {
+		if on {
+			ids = append(ids, sysmonKindIDs[kind]...)
+		}
+	}
+	add(ev.Network, "network")
+	add(ev.File, "file")
+	add(ev.Registry, "registry")
+	add(ev.DNS, "dns")
+	add(ev.Library, "library")
+	if ev.File && schema != "" && !schemaAtLeast(schema, sysmonFileDeleteSchema) {
+		ids = slices.DeleteFunc(ids, func(id uint32) bool { return id == 26 })
+	}
+	slices.Sort(ids)
+	return ids
+}
 
 // Status messages that are matched in tests.
 const (
@@ -83,6 +103,10 @@ const (
 // sysmonMinSchema is the oldest configuration schema with every event HomeXDR's
 // configuration uses (ProcessTampering arrived with Sysmon 13, schema 4.50).
 var sysmonMinSchema = [2]int{4, 50}
+
+// sysmonFileDeleteSchema is the first schema with FileDeleteDetected (event 26, Sysmon
+// 13.10); older binaries get the configuration without it.
+var sysmonFileDeleteSchema = [2]int{4, 60}
 
 //go:embed sysmon_config.xml
 var sysmonConfigTemplate string
@@ -176,6 +200,8 @@ type sysmonManager struct {
 	backupPath string
 	// Values for the configuration template.
 	agentExe, windir, programData, programFiles string
+	// events says which telemetry sensors are on (their Sysmon events are logged).
+	events platform.SysmonEvents
 	// writeFile writes a file only SYSTEM and Administrators can read.
 	writeFile func(path string, b []byte) error
 
@@ -189,7 +215,7 @@ type schemaEntry struct {
 	version string
 }
 
-func newSysmonManager(dataDir string) *sysmonManager {
+func newSysmonManager(dataDir string, events platform.SysmonEvents) *sysmonManager {
 	h := newWinSysmonHost()
 	m := &sysmonManager{
 		host:         h,
@@ -199,6 +225,7 @@ func newSysmonManager(dataDir string) *sysmonManager {
 		programData:  knownFolder(windows.FOLDERID_ProgramData, "ProgramData", `C:\ProgramData`),
 		programFiles: knownFolder(windows.FOLDERID_ProgramFiles, "ProgramFiles", `C:\Program Files`),
 		writeFile:    writeProtected,
+		events:       events,
 	}
 	if exe, err := os.Executable(); err == nil {
 		m.agentExe = exe
@@ -302,14 +329,15 @@ func (m *sysmonManager) install(ctx context.Context, bk *sysmonBackup) sysmonRes
 	if err := m.saveBackup(bk); err != nil {
 		return sysmonBad(err.Error())
 	}
-	return sysmonOK("Sysmon installed and configured by HomeXDR (" + sysmonEventsNote + ")")
+	return sysmonOK("Sysmon installed and configured by HomeXDR (" + m.eventsNote(bin) + ")")
 }
 
 // configure applies HomeXDR's configuration to an installed Sysmon with no rules or with
 // HomeXDR's rules, when it differs.
 func (m *sysmonManager) configure(ctx context.Context, inst *sysmonInstall, bk *sysmonBackup) sysmonResult {
 	const foreign = "Sysmon has a configuration HomeXDR did not write, so HomeXDR left it unchanged; " +
-		"the storyline needs events 1 and 5 (process start and exit), 8 (CreateRemoteThread), 10 (ProcessAccess) and 25 (ProcessTampering)"
+		"the storyline needs events 1 and 5 (process start and exit), 8 (CreateRemoteThread), 10 (ProcessAccess) and 25 (ProcessTampering), " +
+		"and the network, file, registry, dns and library sensors need events 3, 2/11/26, 12-14, 22 and 6/7"
 	rules := m.classify(inst, bk)
 	if inst.Binary == "" {
 		if rules == rulesForeign {
@@ -339,7 +367,7 @@ func (m *sysmonManager) configure(ctx context.Context, inst *sysmonInstall, bk *
 				return sysmonBad(err.Error())
 			}
 		}
-		return sysmonOK(managedNote(bk))
+		return sysmonOK(managedNote(bk, m.eventsNote(inst.Binary)))
 	}
 	if bk == nil {
 		bk = &sysmonBackup{ServiceWasInstalled: true, RulesBefore: rules}
@@ -358,14 +386,20 @@ func (m *sysmonManager) configure(ctx context.Context, inst *sysmonInstall, bk *
 	if err := m.saveBackup(bk); err != nil {
 		return sysmonBad(err.Error())
 	}
-	return sysmonOK(managedNote(bk))
+	return sysmonOK(managedNote(bk, m.eventsNote(inst.Binary)))
 }
 
-func managedNote(bk *sysmonBackup) string {
+func managedNote(bk *sysmonBackup, events string) string {
 	if bk.InstalledService {
-		return "Sysmon installed and configured by HomeXDR (" + sysmonEventsNote + ")"
+		return "Sysmon installed and configured by HomeXDR (" + events + ")"
 	}
-	return "Sysmon configured by HomeXDR (" + sysmonEventsNote + ")"
+	return "Sysmon configured by HomeXDR (" + events + ")"
+}
+
+// eventsNote names the events HomeXDR's configuration logs with a binary.
+func (m *sysmonManager) eventsNote(bin string) string {
+	v, _ := m.schemaFor(context.Background(), bin)
+	return sysmonIDsText(sysmonEventIDs(m.events, v))
 }
 
 // classify tells what rules an installed Sysmon has. HomeXDR's are recognised by the
@@ -470,7 +504,7 @@ func (m *sysmonManager) render(ctx context.Context, bin string) ([]byte, *sysmon
 			bin, v, sysmonMinSchema[0], sysmonMinSchema[1]))
 		return nil, &r
 	}
-	return renderSysmonConfig(v, m.windir, m.programData, m.programFiles, m.agentExe), nil
+	return renderSysmonConfig(v, m.windir, m.programData, m.programFiles, m.agentExe, m.events), nil
 }
 
 // schemaFor asks the binary for its schema version once per file version.
@@ -533,11 +567,28 @@ func (m *sysmonManager) removeBackup() error {
 	return nil
 }
 
-// renderSysmonConfig fills in the embedded configuration. Line endings are normalised so
-// every build produces the same file (and hash) for the same values.
-func renderSysmonConfig(schema, windir, programData, programFiles, agentExe string) []byte {
+// sysmonBlockRe matches a conditional part of the configuration template:
+//
+//	<!-- if network -->rules when the sensor is on<!-- else -->rules when off<!-- end -->
+var sysmonBlockRe = regexp.MustCompile(`(?s)[ \t]*<!-- if (\w+) -->\n(.*?)[ \t]*<!-- else -->\n(.*?)[ \t]*<!-- end -->\n`)
+
+// renderSysmonConfig fills in the embedded configuration, keeping the rules of the
+// telemetry sensors that are on and turning the others' events off. Line endings are
+// normalised so every build produces the same file (and hash) for the same values.
+func renderSysmonConfig(schema, windir, programData, programFiles, agentExe string, ev platform.SysmonEvents) []byte {
 	trim := func(p string) string { return strings.TrimRight(p, `\`) }
 	s := strings.ReplaceAll(sysmonConfigTemplate, "\r\n", "\n")
+	on := map[string]bool{
+		"network": ev.Network, "file": ev.File, "registry": ev.Registry, "dns": ev.DNS, "library": ev.Library,
+		"filedelete": ev.File && schemaAtLeast(schema, sysmonFileDeleteSchema),
+	}
+	s = sysmonBlockRe.ReplaceAllStringFunc(s, func(b string) string {
+		m := sysmonBlockRe.FindStringSubmatch(b)
+		if on[m[1]] {
+			return m[2]
+		}
+		return m[3]
+	})
 	s = strings.NewReplacer(
 		"{{schemaversion}}", xmlEscape(schema),
 		"{{windir}}", xmlEscape(trim(windir)),
@@ -661,8 +712,8 @@ type sysmonSensor struct {
 }
 
 // SysmonSensor implements platform.SysmonManager.
-func (*Platform) SysmonSensor(enabled bool, env platform.Env) platform.Sensor {
-	return &sysmonSensor{enabled: enabled, env: env, mgr: newSysmonManager(env.DataDir)}
+func (*Platform) SysmonSensor(enabled bool, events platform.SysmonEvents, env platform.Env) platform.Sensor {
+	return &sysmonSensor{enabled: enabled, env: env, mgr: newSysmonManager(env.DataDir, events)}
 }
 
 // Name returns "sysmon".
@@ -679,6 +730,16 @@ func (s *sysmonSensor) Run(ctx context.Context, _ platform.Emitter) error {
 		s.setResult(r)
 		<-ctx.Done()
 		return nil
+	}
+	if !s.mgr.events.DNS {
+		// The dns sensor is off: put back the DNS-Client log if it turned it on.
+		lines, err := restoreDNSClientLog(dnsClientSwitch())
+		if err != nil {
+			s.env.Log.Warn("dns sensor: cannot restore the DNS-Client log", "err", err)
+		}
+		for _, l := range lines {
+			s.env.Log.Info("dns sensor: " + l)
+		}
 	}
 	for {
 		s.check(ctx)
@@ -714,6 +775,16 @@ func (s *sysmonSensor) check(ctx context.Context) {
 		}
 	}
 	s.setResult(r)
+	switch {
+	case !s.enabled:
+		sysmonConfigState.Store(sysmonStateOff)
+	case r.state == api.SensorRunning && (strings.Contains(r.msg, "did not write") || strings.Contains(r.msg, "does not run")):
+		sysmonConfigState.Store(sysmonStateForeign)
+	case r.state == api.SensorRunning && strings.Contains(r.msg, "by HomeXDR"):
+		sysmonConfigState.Store(sysmonStateManaged)
+	default:
+		sysmonConfigState.Store(sysmonStateUnknown)
+	}
 }
 
 func (s *sysmonSensor) setResult(r sysmonResult) {
@@ -736,7 +807,7 @@ func (s *sysmonSensor) Status() api.SensorStatus {
 // restoreSysmon undoes HomeXDR's Sysmon changes for `uninstall` (the service is already
 // stopped).
 func restoreSysmon() ([]string, error) {
-	m := newSysmonManager((&Platform{}).Paths().DataDir)
+	m := newSysmonManager((&Platform{}).Paths().DataDir, platform.SysmonEvents{})
 	if bk, err := m.loadBackup(); err != nil || bk == nil {
 		return nil, err
 	}

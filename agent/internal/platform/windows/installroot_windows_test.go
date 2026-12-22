@@ -94,6 +94,34 @@ func TestSecureInstallRootResecuresEarlierInstall(t *testing.T) {
 	}
 }
 
+// A refusal because of the contents is not forgotten once the folder is locked down, and
+// ends when the contents are fine.
+func TestSecureInstallRootKeepsRefusing(t *testing.T) {
+	needElevation(t)
+	parent := t.TempDir()
+	setDACL(t, parent, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)")
+	root := filepath.Join(parent, "HomeXDR")
+	bad := filepath.Join(root, "planted")
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setDACL(t, bad, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x2;;;BU)")
+	for i := range 2 {
+		if err := secureInstallRoot(root); err == nil || !strings.Contains(err.Error(), "planted") {
+			t.Fatalf("run %d: err = %v, want a refusal of %s", i, err, bad)
+		}
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := secureInstallRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, recheckMarker)); err == nil {
+		t.Error("the marker is still there after the contents passed")
+	}
+}
+
 func TestSecureInstallRootRefuses(t *testing.T) {
 	needElevation(t)
 	root := filepath.Join(t.TempDir(), "HomeXDR")

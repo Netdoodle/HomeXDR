@@ -482,11 +482,13 @@ export const agentConfig: AgentConfig = {
     dns: { enabled: true },
     library: { enabled: false },
     auth: { enabled: true },
+    applog: { enabled: true, level: 'error', max_per_minute: 300 },
     eventlog: {
       enabled: true,
       channels: [
         'Security',
         'System',
+        'Application',
         'Microsoft-Windows-Sysmon/Operational',
         'Microsoft-Windows-PowerShell/Operational',
         'Microsoft-Windows-Windows Defender/Operational',

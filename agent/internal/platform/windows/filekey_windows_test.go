@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -86,6 +87,40 @@ func TestFileKeyCacheable(t *testing.T) {
 	}
 	if ki.cache {
 		t.Error("a file users can write is cacheable")
+	}
+}
+
+// A link is not opened as the program it points to, and an open program can be deleted.
+func TestOpenExecutable(t *testing.T) {
+	d := t.TempDir()
+	p := filepath.Join(d, "tool.exe")
+	if err := os.WriteFile(p, []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, ki, err := openExecutable(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if ki.dir || ki.size != 7 {
+		t.Errorf("key info = %+v", ki)
+	}
+	if k2, err := openFileKey(p); err != nil || k2.key != ki.key {
+		t.Errorf("key by attributes only: %+v, %v; want %+v", k2.key, err, ki.key)
+	}
+	link := filepath.Join(d, "link.exe")
+	if err := os.Symlink(p, link); err != nil {
+		t.Logf("no symbolic links here: %v", err)
+	} else {
+		if _, _, err := openExecutable(link); !errors.Is(err, errIsLink) {
+			t.Errorf("openExecutable of a link: %v", err)
+		}
+		if _, err := openFileKey(link); !errors.Is(err, errIsLink) {
+			t.Errorf("openFileKey of a link: %v", err)
+		}
+	}
+	if err := os.Remove(p); err != nil {
+		t.Errorf("delete while open: %v", err)
 	}
 }
 

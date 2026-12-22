@@ -33,21 +33,33 @@ cleanly. See [`docs/architecture.md`](../docs/architecture.md) and
 
 The file sensors (Linux and macOS) send at most 200 changes a second, in bursts up to
 1000, per tree of the file system: temp folders, each user's home, each user's autostart
-files (`.ssh`, shell profiles, `.config/autostart`, `Library/LaunchAgents`), `/var`,
-application folders and the rest each have their own budget, so a flood in a temp folder
-or a build in a home folder cannot hide a change elsewhere. Changes to system paths
+files (`.ssh`, shell profiles, `.config/autostart`, `Library/LaunchAgents`), `/var/log`,
+`/var/spool`, `/var/lib`, `/var/cache`, `/var/www`, container storage, the rest of `/var`,
+application folders and everything else each have their own budget, so a flood in a temp
+folder or a build in a home folder cannot hide a change elsewhere. Every tree has a second
+budget, shown as "var/lib (root)", for places only root can change (the file and all folders
+above it owned by root and not writable by a group or others) and, on Linux, for changes made
+by a process with a real UID of root. So a user, or a world-writable folder in a root-owned
+tree, cannot use up what root's changes count against. Changes to system paths
 (`/etc`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/boot`, `/root/.ssh`,
 cron spools; on macOS `/System`, `/Library` except its caches and logs, `/private/etc`),
 to decoy files and under the paths of file integrity monitoring are never limited. What
-was dropped is logged once a minute and shown per tree in the file sensor's status
-message ("events dropped by the rate limit: temp 1520, home/alice 3").
+was dropped is shown per tree in the file sensor's status message ("events dropped by the
+rate limit: temp 1520, home/alice 3"). The server also gets an event (Linux, macOS, Windows)
+(`event.action: file_events_dropped`, with `file_rate.bucket`, `file_rate.dropped` and
+`file_rate.dropped_total` in `data`) when a tree starts dropping, and then at most one a
+minute per tree. Windows has trees too: `C:\Windows\System32`, `SysWOW64`, `Tasks` and the
+all-users Startup folder are never limited; `Windows\Temp`, the rest of `Windows`, each user's
+folder (with Startup on its own), `ProgramData` and `Program Files` have their own budgets.
+Changes by root (macOS, Linux) or LocalSystem (Windows) use a separate budget per tree.
 
 Executable hashes are cached by file identity, size, modification time and change time
 (on Windows: volume and file ID, size, last write and change time, and the file's USN),
 so a file rewritten with its size and modification time put back is hashed again. Files
 that others can write (group- or world-writable on Linux and macOS; on Windows, owned by
 or writable for anyone but SYSTEM, Administrators and TrustedInstaller) are hashed every
-time and never cached.
+time and never cached. On Windows the version resource is read from the same open file as
+the cache key, and a program path that is a link by the time it is opened is not followed.
 
 ### Linux platform
 
@@ -97,6 +109,7 @@ agent with `sudo launchctl kickstart -k system/com.homexdr.agent`).
 | file | `eslogger` `create`, `rename`, `unlink` and `close` after a write, with the process | none (FIM still runs) |
 | auth | `eslogger`: SSH and console logins/logouts, screen lock/unlock, Screen Sharing, Open Directory/Touch ID authentications; on 14+ also `sudo`, `su` and account and group changes | `log stream` for sshd and sudo messages (`unifiedlog`), parsed like the Linux auth log |
 | dns | BPF capture of port 53 on the en, bridge, utun, ppp and lo interfaces (needs root), the shared DNS parser; no process attribution, reported as `degraded`. A Mac that upgrades to encrypted DNS (DoH/DoT, for example when the router advertises it) sends nothing on port 53, so its own lookups are not seen; traffic of other hosts routed or shared through it still is | |
+| applog | `log stream` for application error and fault messages (`applog`, `event.dataset: macos.unifiedlog`) with process, subsystem and category. Settings: level (`fault`, `error`, `default`), only some subsystems, subsystems or processes to skip, and a cap per minute (default 300). The same message from the same process is sent once a minute; what the cap drops shows in the sensor status | |
 | library | not implemented on macOS yet (reported as unavailable) | |
 
 The process sensor's `eslogger` client also reports the low-volume security events
@@ -147,6 +160,11 @@ data: `/Library/Application Support/HomeXDR/data`.
 | Sensor | Primary | Fallback |
 |---|---|---|
 | process | Sysmon: `Microsoft-Windows-Sysmon/Operational`, events 1 (create) and 5 (terminate), from standalone Sysmon or the Sysmon feature built into Windows | Security log: events 4688 (create) and 4689 (exit); reported as `degraded` while process creation auditing or command lines are off |
+| network | Sysmon event 3 (NetworkConnect) | none; `degraded` without Sysmon |
+| file | Sysmon events 11 (FileCreate), 2 (creation time changed), 26 (FileDeleteDetected) | none; `degraded` without Sysmon |
+| registry | Sysmon events 12, 13, 14 (key and value changes) | none; `degraded` without Sysmon |
+| dns | Sysmon event 22 (DnsQuery), while Sysmon runs HomeXDR's configuration | `Microsoft-Windows-DNS-Client/Operational` event 3008, turned on by the sensor |
+| library | Sysmon events 7 (ImageLoad, filtered) and 6 (DriverLoad) | none; `degraded` without Sysmon |
 
 Both sources are Windows Event Log channels (`event.module: eventlog`), read in pure Go
 through `wevtapi.dll`. Events use the same names as on Linux (`event.action` `exec` and
@@ -239,11 +257,59 @@ handled, so records logged while the agent was stopped are still reported. Witho
 usable bookmark it starts at new records, with the bookmark set to the newest matching
 record already in the log. Switching sources deletes the other source's bookmark, so a
 later fallback does not replay an old backlog. The Event Log reader (`evtlog.go`) is
-meant to be reused by the next Windows sensors.
+shared by all the Windows sensors.
+
+#### Network, file, registry, DNS and library sensors
+
+These five sensors read Sysmon's telemetry events (`sysmonmap.go`, `sysmonfeed.go`; dns has a
+second source, below); which
+events HomeXDR's Sysmon configuration logs, and with which filters, is in
+[docs/sysmon.md](../docs/sysmon.md). They share one subscription to the Sysmon log, for
+the events of the sensors that are on plus process start and exit, with its own bookmark
+(`<data dir>\eventlog\telemetry-<channel>.bookmark`); the process events keep the
+reader's own process table current, so every event carries the same `process.entity_id`
+as the process sensor's (found by Sysmon's `ProcessGuid`, else by PID and start time).
+Turning one of the sensors on or off resubscribes with the new set of events. Events use
+the shapes of the Linux sensors, with `event.module: eventlog`, `event.provider`
+`Microsoft-Windows-Sysmon` and `event.code` the Sysmon event ID:
+
+| Sensor | `event.category` / `type` | `event.action` | Fields |
+|---|---|---|---|
+| network (3) | `network` / `connection`, `start` | `connection_attempted` (Initiated=true, `network.direction: outbound`), `connection_accepted` (inbound) | `source.*` (the initiator, as in Sysmon), `destination.*` with `ip`, `port` and `domain` (Sysmon's host name), `network.transport`, `network.type` |
+| file (11) | `file` / `creation` | `created` (also files overwritten) | `file.path`, `name`, `directory`, `extension`; `data.CreationUtcTime` |
+| file (2) | `file` / `change` | `creation-time-changed` | as above, with `data.PreviousCreationUtcTime` |
+| file (26) | `file` / `deletion` | `deleted` | as above, with `file.hash.*` and `data.IsExecutable` |
+| registry (12-14) | `registry` / `creation`, `deletion`, `change` | Sysmon's EventType: `CreateKey`, `DeleteKey`, `DeleteValue`, `SetValue`, `RenameKey` | `registry.path` (Sysmon's TargetObject, `HKLM\...`), `hive`, `key`, `value`; `registry.data.strings` is Sysmon's Details as written (`DWORD (0x00000001)`); `data.NewName` for renames |
+| dns (22) | `network` / `protocol` | `dns_query` | `dns.question.name`, `dns.response_code` (from QueryStatus: 0 NOERROR, 9003 NXDOMAIN, ...), `dns.answers`, `dns.resolved_ip`; `data.QueryStatus`; no record type or server address (Sysmon does not log them) |
+| library (7) | `library` / `start` | `image-loaded` | `dll.path`, `name`, `hash`, `pe.*`, `code_signature`; `data.Signed`, `Signature`, `SignatureStatus` |
+| library (6) | `driver` / `start` | `driver-loaded` | the driver in `file.*` with `code_signature`; `data.ImageLoaded`, `Signed`, `Signature`, `SignatureStatus`; no process |
+
+Sysmon has no rename event, so Windows reports no file renames. Events the agent itself
+causes are dropped. Without Sysmon (or with its log disabled) the network, file,
+registry and library sensors are `degraded` and say how to get it; when HomeXDR does not manage the Sysmon configuration they are
+`running` with a note that events come only if that configuration logs them. While a
+sensor runs, the eventlog sensor leaves its Sysmon events out of the Sysmon channel.
+File events are rate limited like on Linux and macOS (200 a second, bursts of 1,000;
+decoys and integrity-monitored paths are never limited); the status counts what was
+dropped.
+
+**DNS without HomeXDR's Sysmon configuration** (`dnsclient.go`). When Sysmon is off,
+missing or has rules someone else wrote, the dns sensor reads event 3008 (query
+completed) of `Microsoft-Windows-DNS-Client/Operational` instead, never both, so a query
+is reported once. The events have the same shape as Sysmon's (`event.code: 3008`,
+`event.provider: Microsoft-Windows-DNS-Client`), plus `dns.question.type`; the process is
+the one that logged the record. Reverse lookups and the agent's own queries are left
+out. Windows ships that log turned off: the sensor turns it on, records that in
+`C:\ProgramData\HomeXDR\dnsclient-before-homexdr.json`, and turns it off again when
+the dns sensor is switched off or the agent is uninstalled. A log that was already on is
+left on. If it cannot be read the sensor is `degraded`. Lookups that do not go through
+the Windows resolver (an application's own DNS or DoH client) are not logged. With the
+dns sensor on, the eventlog sensor leaves 3008 out if that channel is listed.
 
 **eventlog sensor.** Forwards every record from the channels listed in the central
-config (agent config → Windows Event Log; by default Security, System, Sysmon, both
-PowerShell logs, Defender, Task Scheduler, WMI, BITS and Code Integrity). Each channel has
+config (agent config → Windows Event Log; by default Security, System, Application,
+Sysmon, both PowerShell logs, Defender, Task Scheduler, WMI, BITS, Code Integrity and
+OpenSSH). Each channel has
 its own subscription and bookmark. A channel that is not installed (Sysmon on most PCs)
 is noted in the status and checked again every 5 minutes; a disabled or unreadable one
 makes the sensor `degraded` and is retried every minute. Records keep their EventData
@@ -258,6 +324,16 @@ Logons (4624, 4625, 4634, 4647, 4648) also get ECS `authentication` fields (`use
 added, 4729/4733/4757 member removed) `iam` fields, and service installs (7045, 4697)
 `service.*`. A 4738 message lists the attributes the change touched (for example
 `UserAccountControl`, `AllowedToDelegateTo`, `SidHistory`).
+
+From the Application log (`windows.application`) only critical, error and warning records
+are read, plus everything from `Application Error`, `Application Hang`, `Windows Error
+Reporting` and `MsiInstaller`, so crashes, hangs and installs arrive without the
+information noise. A default config saved in the console keeps its own channel list: add
+`Application` to it there.
+
+Left out: 4688/4689 and Sysmon 1/5 while the process sensor runs, Windows Filtering
+Platform connections (5156-5158), Credential Manager reads (5379) and PowerShell console
+startup notices (40961/40962/53504).
 
 Directory and Kerberos events from a domain controller get fields too. 5136 (directory
 object modified), 4662 (directory object accessed) and 4673 (sensitive privilege use)
@@ -283,15 +359,9 @@ User Account Management, Directory Service Access, Directory Service Changes, Lo
 Sensitive Privilege Use. The host page shows each gap with an
 `auditpol /set /subcategory:{GUID} ...` command. The agent never changes audit policy;
 the same settings can be applied by Group Policy under Advanced Audit Policy
-Configuration. Left out: 4688/4689 and Sysmon 1/5
-while the process sensor runs, Windows Filtering Platform connections (5156-5158),
-Credential Manager reads (5379) and PowerShell console startup notices
-(40961/40962/53504).
+Configuration.
 
-Not covered yet on Windows: the network, file, registry, DNS and library sensors
-(Sysmon's network, file, registry and DNS events are forwarded by the eventlog sensor
-but not yet mapped to those categories), the artifact collectors and self-update; the
-core reports those kinds as unavailable. `process.kill` works: it
+Not covered yet on Windows: the artifact collectors and self-update. `process.kill` works: it
 checks the entity ID (creation time) through the same handle it terminates with, kills
 children before parents with `tree`, and refuses system-critical processes (`csrss.exe`,
 `lsass.exe`, `services.exe`, ...). File quarantine, restore, hash and get are

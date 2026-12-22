@@ -5,11 +5,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Netdoodle/homexdr/shared/event"
 )
 
 // testLimiter is a limiter with a clock the test moves.
 func testLimiter(rate, burst float64, goos string) (*Limiter, *time.Time) {
 	l := New(rate, burst, goos)
+	l.rootOnly = func(string) bool { return false } // not from the disk of the test host
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	l.now = func() time.Time { return now }
 	return l, &now
@@ -42,7 +45,16 @@ func TestClassify(t *testing.T) {
 		{"linux", "/home/alice/.bashrc.bak", "home/alice", false},
 		{"linux", "/home", BucketHome, false},
 		{"linux", "/root/build/x", "home/root", false},
-		{"linux", "/var/log/syslog", BucketVar, false},
+		{"linux", "/var/log/syslog", BucketVarLog, false},
+		{"linux", "/var/logs/x", BucketVar, false},
+		{"linux", "/var/spool/mail/alice", BucketVarSpool, false},
+		{"linux", "/var/mail/alice", BucketVarSpool, false},
+		{"linux", "/var/lib/dpkg/status", BucketVarLib, false},
+		{"linux", "/var/lib/docker/overlay2/x/diff/tmp/y", BucketContainers, false},
+		{"linux", "/var/cache/apt/x", BucketVarCache, false},
+		{"linux", "/var/www/html/index.php", BucketVarWWW, false},
+		{"linux", "/var/crash/x", BucketTemp, false},
+		{"linux", "/var/backups/x", BucketVar, false},
 		{"linux", "/opt/app/x", BucketApps, false},
 		{"linux", "/usr/local/share/x", BucketApps, false},
 		{"linux", "/data/x", BucketOther, false},
@@ -50,7 +62,11 @@ func TestClassify(t *testing.T) {
 
 		{"darwin", "/System/Library/x", "", true},
 		{"darwin", "/Library/LaunchDaemons/com.example.plist", "", true},
-		{"darwin", "/Library/Caches/x", BucketVar, false},
+		{"darwin", "/Library/Caches/x", BucketLibCaches, false},
+		{"darwin", "/Library/Logs/x", BucketLibLogs, false},
+		{"darwin", "/private/var/log/system.log", BucketVarLog, false},
+		{"darwin", "/private/var/db/x", BucketVarLib, false},
+		{"darwin", "/private/var/x", BucketVar, false},
 		{"darwin", "/private/etc/hosts", "", true},
 		{"darwin", "/usr/bin/true", "", true},
 		{"darwin", "/private/tmp/x", BucketTemp, false},
@@ -170,5 +186,127 @@ func TestBucketsAreBounded(t *testing.T) {
 	}
 	if n := len(l.buckets); n > maxBuckets+1 {
 		t.Errorf("%d buckets, want at most %d", n, maxBuckets+1)
+	}
+	// Homes that used up the buckets do not take them from the fixed trees.
+	for _, p := range []string{"/var/log/x", "/var/lib/x", "/data/x"} {
+		if !l.Allow(p) {
+			t.Errorf("%s has no budget of its own", p)
+		}
+	}
+	if l.buckets[BucketVarLog] == nil || l.buckets[BucketHome] == nil {
+		t.Errorf("no bucket for %s or shared one for homes", BucketVarLog)
+	}
+}
+
+// A flood in a world-writable folder under /var, or in a user's own autostart files,
+// leaves root's changes in the same tree reported.
+func TestUserFloodDoesNotHideRoot(t *testing.T) {
+	l, _ := testLimiter(10, 20, "linux")
+	l.rootOnly = func(p string) bool { return strings.HasPrefix(p, "/var/lib/dpkg/") }
+	asked := 0
+	user := func() bool { asked++; return false }
+	root := func() bool { return true }
+	for range 5000 {
+		l.AllowBy("/var/lib/shared/flood", user)
+		l.AllowBy("/home/alice/.ssh/flood", user)
+	}
+	if asked != 10000 {
+		t.Errorf("asked %d times who made the change, want each time", asked)
+	}
+	for _, p := range []string{"/var/lib/shared/x", "/home/alice/.ssh/x"} {
+		if l.AllowBy(p, user) || l.Allow(p) {
+			t.Errorf("%s: the flood did not empty the user's budget", p)
+		}
+	}
+	// In a folder only root can change, whoever is said to make the change.
+	if !l.Allow("/var/lib/dpkg/status") || !l.AllowBy("/var/lib/dpkg/status", user) {
+		t.Error("a change in root's folder was dropped after a user's flood")
+	}
+	// By a root process, in the user's folders.
+	if !l.AllowBy("/home/alice/.ssh/authorized_keys", root) || !l.AllowBy("/var/lib/shared/x", root) {
+		t.Error("a root process's change was dropped after a user's flood")
+	}
+	if got := l.Totals(); got["persistence/alice"] == 0 || got["var/lib"] == 0 || len(got) != 2 {
+		t.Errorf("totals = %v, want drops only in the user's budgets", got)
+	}
+	// Root's own flood is limited too, and does not touch the user's budget elsewhere.
+	for range 5000 {
+		l.AllowBy("/home/bob/.ssh/x", root)
+	}
+	if got := l.Totals(); got["persistence/bob (root)"] == 0 {
+		t.Errorf("totals = %v, want drops in root's budget", got)
+	}
+	if !l.AllowBy("/home/bob/.ssh/x", user) {
+		t.Error("root's flood used up the user's budget")
+	}
+}
+
+func TestReportOncePerIntervalAndBucket(t *testing.T) {
+	l, now := testLimiter(1, 1, "linux")
+	flood := func(p string, n int) {
+		for range n {
+			l.Allow(p)
+		}
+	}
+	if d := l.Report(time.Minute); d != nil {
+		t.Fatalf("report without drops = %v", d)
+	}
+	flood("/tmp/a", 6)
+	if d := l.Report(time.Minute); len(d) != 1 || d[0] != (Drop{Bucket: BucketTemp, Dropped: 5, Total: 5}) {
+		t.Fatalf("first report = %v, want temp 5 at once", d)
+	}
+	flood("/tmp/a", 3)
+	flood("/var/log/a", 3)
+	// Another bucket that starts dropping does not wait for the first one's minute.
+	if d := l.Report(time.Minute); len(d) != 1 || d[0] != (Drop{Bucket: BucketVarLog, Dropped: 2, Total: 2}) {
+		t.Fatalf("second report = %v, want only var/log 2", d)
+	}
+	*now = now.Add(time.Minute)
+	if d := l.Report(time.Minute); len(d) != 1 || d[0] != (Drop{Bucket: BucketTemp, Dropped: 3, Total: 8}) {
+		t.Fatalf("report after a minute = %v, want temp 3 of 8", d)
+	}
+	*now = now.Add(time.Hour)
+	if d := l.Report(time.Minute); d != nil {
+		t.Errorf("report without new drops = %v", d)
+	}
+}
+
+func TestDropEvent(t *testing.T) {
+	ev := Drop{Bucket: "persistence/alice", Dropped: 5, Total: 8}.Event(event.ModuleFanotify)
+	if ev.Event.Action != ActionDropped || ev.Event.Module != event.ModuleFanotify || ev.Event.Category[0] != event.CategoryFile ||
+		ev.Data["file_rate.bucket"] != "persistence/alice" || ev.Data["file_rate.dropped"] != uint64(5) || ev.Data["file_rate.dropped_total"] != uint64(8) {
+		t.Errorf("event = %+v data %v", ev.Event, ev.Data)
+	}
+	if !strings.Contains(ev.Message, "5 in persistence/alice") {
+		t.Errorf("message = %q", ev.Message)
+	}
+}
+
+func TestClassifyWindows(t *testing.T) {
+	cases := []struct {
+		path      string
+		bucket    string
+		protected bool
+	}{
+		{`C:\Windows\System32\drivers\etc\hosts`, "", true},
+		{`c:\WINDOWS\SysWOW64\x.dll`, "", true},
+		{`C:\Windows\Tasks\job.job`, "", true},
+		{`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\run.lnk`, "", true},
+		{`C:\Windows\Temp\a.tmp`, BucketTemp, false},
+		{`C:\Windows\Logs\CBS\CBS.log`, BucketWindows, false},
+		{`C:\Users\alice\Documents\a.txt`, "home/alice", false},
+		{`C:\Users\alice\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.lnk`, "persistence/alice", false},
+		{`C:\ProgramData\HomeXDR\spool\x`, BucketProgramData, false},
+		{`C:\Program Files (x86)\App\a.exe`, BucketApps, false},
+		{`C:\Program Files\App\a.exe`, BucketApps, false},
+		{`C:\Windows\System32\..\Temp\x`, BucketTemp, false},
+		{`\\fileserver\share\a.txt`, BucketOther, false},
+		{`D:\data\a.txt`, BucketOther, false},
+	}
+	for _, c := range cases {
+		b, p := Classify("windows", c.path)
+		if b != c.bucket || p != c.protected {
+			t.Errorf("Classify(%q) = %q, %v; want %q, %v", c.path, b, p, c.bucket, c.protected)
+		}
 	}
 }

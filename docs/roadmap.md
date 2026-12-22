@@ -23,17 +23,15 @@ The agent's sensors and the integrations (host firewall, backup, notifications, 
 resolvers) were reviewed in November 2026. The quick fixes, trusted-source labels, the
 Windows install-folder check, the hash cache (key and hash from one open handle, only
 root-owned files cached), per-tree file rate limits, network-path hashing on workers and
-link-safe opens are in. A follow-up review found these still open:
-- **Rate limiter flood.** A user can empty their own `persistence/<user>` bucket, and `/var`
-  is one bucket, so a world-writable folder there hides root's writes. Drops are only in
-  the sensor status: send the server an event and split `/var`.
-- **Maintenance label inheritance.** Children inherit it even when a non-root user can
-  write the script; Unraid's `appdata.backup` plugin ships mode 0777 files, so it gets no
-  label there (more alerts, not a lockout).
-- **Windows.** Compare `GetFinalPathNameByHandle` after opening in `safefile`; read version
-  info from the same handle as the cache key; open executables with `OPEN_REPARSE_POINT`
-  and `FILE_SHARE_DELETE`; run the re-secure walk after the service starts or with a
-  time budget, and report a refused root to the server.
+link-safe opens are in. A follow-up review's findings are fixed in December 2026 (see
+Done); still open from it:
+- **A user's own persistence bucket.** Malware running as a user can still use up that
+  user's `persistence/<user>` budget and hide its own change there; the server now gets a
+  `file_events_dropped` event when that happens, which is the signal.
+- **Maintenance label edge cases.** Sourcing a user-writable file (`sh -c ". file"`) cannot
+  be seen, and a child that drops to a non-root user still inherits the label.
+- **Windows fixes need a run on a real host** (final-path check, version info from the
+  open handle, reparse-point opens, install-folder check after start).
 
 Reviews still to do:
 - the rest of the agent: the network sensors, software inventory, enrollment and self-update
@@ -329,10 +327,6 @@ agents at the MagicDNS name; the spool covers the gaps.
 
 ## Later
 
-- **Map Sysmon's other events.** Remote threads (8), process access (10) and tampering
-  (25) are mapped and turned on by the agent. Still to do: network (3), file (11, 23, 26),
-  registry (12-14), DNS (22) and image load (7), so the SigmaHQ rules for them fire; the
-  agent's Sysmon config would log them too.
 - **Scan new executables when they're written**, not only when they run.
 - **Ransomware protection.** Bait files (part of Decoys, above), detection of mass renames and encryption,
   automatic isolation, and rollback from Volume Shadow Copy snapshots.
@@ -359,6 +353,22 @@ agents at the MagicDNS name; the spool covers the gaps.
 
 ## Done
 
+- December 2026: **Windows and macOS telemetry gaps.** Windows maps Sysmon network (3),
+  file (11, 2, 26), registry (12-14), DNS (22) and driver/image load (6, 7) events, with a
+  DNS-Client log fallback when Sysmon is not running HomeXDR's configuration, and reads the
+  Application log (errors, crashes, hangs, installs). macOS forwards application error and
+  fault messages from the unified log (`applog`), rate-limited with repeats folded
+  ([agent README](../agent/README.md), [sysmon.md](sysmon.md)). Event volume on a real
+  Windows host is still to be measured.
+- December 2026: **Syslog parser coverage and drift.** Unrecognised lines are counted per
+  sender on the syslog intake table, a sender that stops parsing raises
+  `health:syslog-parser-drift`, and sanitised sample lines are decoder regression tests
+  ([syslog-samples.md](syslog-samples.md)).
+- December 2026: **Security review follow-up.** `/var` split into its own trees, a separate
+  budget for root and LocalSystem changes, Windows trees, and a server event when a tree
+  drops file events; the maintenance label only from and through root-only scripts;
+  Windows final-path checks, version info from the open handle, reparse-point-safe opens,
+  and the install-folder check after start with a refusal sent to the server.
 - November 2026: **Active Directory rule pack** (AD Phase 2): 18 rules for Kerberoasting,
   AS-REP roasting, DCSync, password spraying, privileged group, delegation, GPO, SID history
   and certificate template changes, plus a tested SigmaHQ AD import path

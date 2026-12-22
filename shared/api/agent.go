@@ -233,6 +233,16 @@ type SensorsConfig struct {
 	Library  ToggleConfig        `json:"library"`  // image/DLL loads, noisy
 	Auth     ToggleConfig        `json:"auth"`     // logons, sudo, ssh
 	EventLog EventLogConfig      `json:"eventlog"` // Windows only
+	AppLog   AppLogConfig        `json:"applog"`   // macOS unified log; Windows uses the Application channel
+}
+
+// AppLogConfig forwards application log messages: the unified log on macOS.
+type AppLogConfig struct {
+	Enabled      bool     `json:"enabled"`
+	Level        string   `json:"level,omitempty"`          // "fault", "error" (default), "default"
+	Subsystems   []string `json:"subsystems,omitempty"`     // only these subsystems; empty = all
+	Exclude      []string `json:"exclude,omitempty"`        // subsystems or process names to skip
+	MaxPerMinute int      `json:"max_per_minute,omitempty"` // 0 = 600
 }
 
 // ToggleConfig is a sensor with only an on/off switch.
@@ -298,7 +308,8 @@ func DefaultAgentConfig() AgentConfig {
 		// Raise Version whenever these defaults change, so agents running on the
 		// default (no config saved on the server) pick the change up. 2: OpenSSH channel.
 		// 3: decoy files. 4: configurable decoy paths, no Desktop decoys. 5: Sysmon.
-		Version:              5,
+		// 6: Application channel, app log.
+		Version:              6,
 		HeartbeatIntervalSec: 30,
 		InventoryIntervalSec: 6 * 3600,
 		Batch:                BatchConfig{MaxEvents: 500, FlushIntervalMs: 2000},
@@ -313,6 +324,7 @@ func DefaultAgentConfig() AgentConfig {
 			EventLog: EventLogConfig{Enabled: true, Channels: []string{
 				"Security",
 				"System",
+				"Application",
 				"Microsoft-Windows-Sysmon/Operational",
 				"Microsoft-Windows-PowerShell/Operational",
 				"Windows PowerShell",
@@ -323,6 +335,7 @@ func DefaultAgentConfig() AgentConfig {
 				"Microsoft-Windows-CodeIntegrity/Operational",
 				"OpenSSH/Operational",
 			}},
+			AppLog: AppLogConfig{Enabled: true, Level: "error", MaxPerMinute: 300}, // ~270 distinct a minute on a busy Mac
 		},
 		FIM: FIMConfig{
 			Enabled:     true,

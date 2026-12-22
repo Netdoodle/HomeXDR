@@ -51,15 +51,35 @@ func (*Platform) HostInfo(context.Context) api.HostInfo {
 	return info
 }
 
-// Sensors returns the Windows sensors for the enabled kinds: process and eventlog so
-// far; the core reports the other kinds as unavailable.
+// Sensors returns the Windows sensors for the enabled kinds: process, the Sysmon
+// telemetry sensors (network, file, registry, library; sysmonfeed.go), dns (Sysmon or
+// the DNS-Client log; dnsclient.go) and eventlog. The core reports auth as unavailable (logons come through the eventlog
+// sensor).
 func (*Platform) Sensors(cfg api.SensorsConfig, env platform.Env) []platform.Sensor {
 	var out []platform.Sensor
 	if cfg.Process.Enabled {
 		out = append(out, newProcessSensor(cfg.Process, env))
 	}
+	for _, k := range []struct {
+		kind string
+		on   bool
+	}{
+		{"network", cfg.Network.Enabled},
+		{"file", cfg.File.Enabled},
+		{"registry", cfg.Registry.Enabled},
+		{"dns", cfg.DNS.Enabled},
+		{"library", cfg.Library.Enabled},
+	} {
+		switch {
+		case !k.on:
+		case k.kind == "dns":
+			out = append(out, newDNSSensor(env))
+		default:
+			out = append(out, newTelemetrySensor(k.kind, env))
+		}
+	}
 	if cfg.EventLog.Enabled {
-		out = append(out, newEventLogSensor(cfg.EventLog, cfg.Process.Enabled, env))
+		out = append(out, newEventLogSensor(cfg.EventLog, cfg, env))
 	}
 	return out
 }

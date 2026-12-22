@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -341,7 +340,14 @@ func (p *peCache) lookup(path string) *event.PE {
 			return clonePE(v)
 		}
 	}
-	v, _ := readVersionInfo(path)
+	// The key and the version resource are read from one open file, so what is cached
+	// under the key is that file's even if the path is replaced meanwhile.
+	f, ki, err := openExecutable(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	v, _ := readVersionInfo(f)
 	if ki.cache {
 		p.c.put(ki.key, v)
 	}
@@ -354,78 +360,4 @@ func clonePE(p *event.PE) *event.PE {
 	}
 	c := *p
 	return &c
-}
-
-var (
-	modversion                    = windows.NewLazySystemDLL("version.dll")
-	procGetFileVersionInfoSizeExW = modversion.NewProc("GetFileVersionInfoSizeExW")
-	procGetFileVersionInfoExW     = modversion.NewProc("GetFileVersionInfoExW")
-)
-
-// fileVerGetNeutral (FILE_VER_GET_NEUTRAL) reads the version resource of the file
-// itself instead of its language (.mui) resource file, whose OriginalFilename would be
-// "Cmd.Exe.MUI" rather than "Cmd.Exe".
-const fileVerGetNeutral = 0x02
-
-// readVersionInfo reads the string table of a file's version resource, the same
-// fields Sysmon reports: OriginalFilename, CompanyName, ProductName, FileDescription and
-// FileVersion.
-func readVersionInfo(path string) (*event.PE, error) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	var handle uint32
-	r, _, e := procGetFileVersionInfoSizeExW.Call(fileVerGetNeutral, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&handle)))
-	size := uint32(r)
-	if size == 0 {
-		return nil, e
-	}
-	buf := make([]byte, size)
-	block := unsafe.Pointer(&buf[0])
-	if r, _, e := procGetFileVersionInfoExW.Call(fileVerGetNeutral, uintptr(unsafe.Pointer(p)), 0, uintptr(size), uintptr(block)); r == 0 {
-		return nil, e
-	}
-	var langs []string
-	var tp unsafe.Pointer
-	var tl uint32
-	if windows.VerQueryValue(block, `\VarFileInfo\Translation`, unsafe.Pointer(&tp), &tl) == nil && tp != nil {
-		off := uintptr(tp) - uintptr(block)
-		for i := uintptr(0); i+4 <= uintptr(tl) && off+i+4 <= uintptr(len(buf)); i += 4 {
-			lang := binary.LittleEndian.Uint16(buf[off+i:])
-			cp := binary.LittleEndian.Uint16(buf[off+i+2:])
-			langs = append(langs, fmt.Sprintf("%04X%04X", lang, cp))
-		}
-	}
-	// Common tables for files whose translation list is missing or wrong.
-	langs = append(langs, "040904B0", "040904E4", "04090000", "000004B0")
-	str := func(lang, name string) string {
-		var p unsafe.Pointer
-		var n uint32
-		if windows.VerQueryValue(block, `\StringFileInfo\`+lang+`\`+name, unsafe.Pointer(&p), &n) != nil || p == nil || n == 0 {
-			return ""
-		}
-		off := uintptr(p) - uintptr(block)
-		end := off + uintptr(n)*2
-		if off >= uintptr(len(buf)) {
-			return ""
-		}
-		if end > uintptr(len(buf)) {
-			end = uintptr(len(buf))
-		}
-		return strings.TrimSpace(utf16Bytes(buf[off:end]))
-	}
-	for _, l := range langs {
-		pe := event.PE{
-			OriginalFileName: str(l, "OriginalFilename"),
-			Company:          str(l, "CompanyName"),
-			Product:          str(l, "ProductName"),
-			Description:      str(l, "FileDescription"),
-			FileVersion:      str(l, "FileVersion"),
-		}
-		if pe != (event.PE{}) {
-			return &pe, nil
-		}
-	}
-	return nil, nil
 }

@@ -5,6 +5,7 @@ package windows
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -225,20 +226,47 @@ func TestEventLogDatasets(t *testing.T) {
 }
 
 func TestChannelQuery(t *testing.T) {
-	if q := channelQuery("System", true); q != "*" {
+	procOn := api.SensorsConfig{Process: api.ProcessSensorConfig{Enabled: true}}
+	wantApp := "*[System[(Level=1 or Level=2 or Level=3) or Provider[@Name='Application Error' or " +
+		"@Name='Application Hang' or @Name='Windows Error Reporting' or @Name='MsiInstaller']]]"
+	if q := channelQuery("Application", procOn); q != wantApp {
+		t.Errorf("application query = %q", q)
+	}
+	if q := channelQuery(dnsClientChannel, api.SensorsConfig{DNS: api.ToggleConfig{Enabled: true}}); q != "*[System[(EventID!=3008)]]" {
+		t.Errorf("dns-client query = %q", q)
+	}
+	if q := channelQuery(dnsClientChannel, api.SensorsConfig{}); q != "*" {
+		t.Errorf("dns-client query with dns off = %q", q)
+	}
+	if !slices.Contains(api.DefaultAgentConfig().Sensors.EventLog.Channels, "Application") {
+		t.Error("the Application channel is not read by default")
+	}
+	if q := channelQuery("System", procOn); q != "*" {
 		t.Errorf("System: %q", q)
 	}
-	q := channelQuery("security", true)
+	q := channelQuery("security", procOn)
 	for _, id := range []string{"4688", "4689", "5156", "5379"} {
 		if !strings.Contains(q, "EventID!="+id) {
 			t.Errorf("Security query %q misses %s", q, id)
 		}
 	}
-	if q := channelQuery("Security", false); strings.Contains(q, "4688") {
+	if q := channelQuery("Security", api.SensorsConfig{}); strings.Contains(q, "4688") {
 		t.Errorf("without the process sensor 4688 must be read: %q", q)
 	}
-	if q := channelQuery(sysmonChannel, true); q != "*[System[(EventID!=1 and EventID!=5 and EventID!=8 and EventID!=10 and EventID!=25)]]" {
+	if q := channelQuery(sysmonChannel, procOn); q != "*[System[(EventID!=1 and EventID!=5 and EventID!=8 and EventID!=10 and EventID!=25)]]" {
 		t.Errorf("Sysmon: %q", q)
+	}
+	// The telemetry sensors' Sysmon events are left out while those sensors run.
+	all := api.DefaultAgentConfig().Sensors
+	all.Library.Enabled = true
+	want := "*[System[(EventID!=1 and EventID!=2 and EventID!=3 and EventID!=5 and EventID!=6 and EventID!=7 and EventID!=8 and " +
+		"EventID!=10 and EventID!=11 and EventID!=12 and EventID!=13 and EventID!=14 and EventID!=22 and EventID!=25 and EventID!=26)]]"
+	if q := channelQuery(sysmonChannel, all); q != want {
+		t.Errorf("Sysmon with every sensor: %q", q)
+	}
+	dnsOnly := api.SensorsConfig{DNS: api.ToggleConfig{Enabled: true}}
+	if q := channelQuery(sysmonChannel, dnsOnly); q != "*[System[(EventID!=22)]]" {
+		t.Errorf("Sysmon with only the dns sensor: %q", q)
 	}
 	if got := normalizeChannels([]string{" System", "system", "", "Security"}); len(got) != 2 || got[0] != "System" {
 		t.Errorf("normalize = %q", got)
@@ -274,7 +302,7 @@ func (c *collectingEmitter) find(fn func(*event.Event) bool) *event.Event {
 func TestEventLogSensorLive(t *testing.T) {
 	env := testEnv(t)
 	env.DataDir = filepath.Join(t.TempDir(), "data")
-	s := newEventLogSensor(api.EventLogConfig{Enabled: true, Channels: []string{"Application", "HomeXDR-Missing/Operational"}}, true, env)
+	s := newEventLogSensor(api.EventLogConfig{Enabled: true, Channels: []string{"Application", "HomeXDR-Missing/Operational"}}, api.SensorsConfig{Process: api.ProcessSensorConfig{Enabled: true}}, env)
 	out := &collectingEmitter{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -317,5 +345,18 @@ func TestEventLogSensorLive(t *testing.T) {
 	st := s.Status()
 	if st.State != api.SensorRunning || !strings.Contains(st.Error, "not installed: HomeXDR-Missing/Operational") || st.Events == 0 {
 		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestEventLogApplicationMapping(t *testing.T) {
+	x := eventXML("Application Error", "Application", 1000, 1, "2026-11-07T10:30:00Z", [][2]string{{"AppName", "example.exe"}})
+	e := mapEventLogRecord(mustParse(t, x))
+	if e.Event.Dataset != "windows.application" || e.Event.Provider != "Application Error" ||
+		e.Message != "application crashed: example.exe" || e.Data["AppName"] != "example.exe" {
+		t.Errorf("crash: %+v %q %v", e.Event, e.Message, e.Data)
+	}
+	x = eventXML("ExampleService", "Application", 1000, 2, "2026-11-07T10:30:00Z", nil)
+	if e = mapEventLogRecord(mustParse(t, x)); e.Message != "ExampleService event 1000" {
+		t.Errorf("other provider: %q", e.Message)
 	}
 }

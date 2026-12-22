@@ -148,6 +148,15 @@ var knownEvents = map[string]string{
 	"codeintegrity-operational/3033": "image blocked by code integrity",
 }
 
+// applicationEvents names Application log records. Event IDs there are shared between
+// providers, so keys are "<lowercase provider>/<id>".
+var applicationEvents = map[string]string{
+	"application error/1000": "application crashed",
+	"application hang/1002":  "application stopped responding",
+	"msiinstaller/11707":     "software installed",
+	"msiinstaller/11724":     "software removed",
+}
+
 // mapEventLogRecord turns a record into an event.
 func mapEventLogRecord(r *Record) *event.Event {
 	svc := strings.TrimPrefix(eventlogDataset(r.Channel), "windows.")
@@ -182,6 +191,17 @@ func mapEventLogRecord(r *Record) *event.Event {
 		mapOpenSSH(e, r)
 	}
 	switch svc {
+	case "application":
+		if m := applicationEvents[strings.ToLower(r.Provider)+"/"+code]; m != "" {
+			e.Message = m
+			if len(r.Strings) > 0 {
+				e.Message += ": " + clean(r.Strings[0])
+			} else if a := clean(r.Data["AppName"]); a != "" {
+				e.Message += ": " + a
+			}
+		} else if r.Provider != "" {
+			e.Message = r.Provider + " event " + code
+		}
 	case "security":
 		mapSecurityRecord(e, r, code)
 	case "system":

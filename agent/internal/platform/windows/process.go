@@ -16,7 +16,6 @@ import (
 	"github.com/Netdoodle/homexdr/agent/internal/platform"
 	"github.com/Netdoodle/homexdr/shared/api"
 	"github.com/Netdoodle/homexdr/shared/event"
-	"golang.org/x/sys/windows"
 )
 
 // maxHashBytes caps executable hashing (the same limit as the Linux sensor).
@@ -268,18 +267,18 @@ func (s *processSensor) emit(ev *event.Event, h *hasher, out platform.Emitter) {
 // readNetDetails reads the hash and version resource of a program on a network path
 // (on a netDetails worker; it may block as long as the share takes).
 func readNetDetails(path string, hash, pe bool) (string, *event.PE) {
+	f, ki, err := openExecutable(path)
+	if err != nil {
+		return "", nil
+	}
+	defer f.Close()
 	var sum string
-	if hash {
-		if f, err := os.Open(path); err == nil {
-			if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() && fi.Size() <= maxHashBytes {
-				sum, _ = fsutil.SHA256Open(f, maxHashBytes)
-			}
-			f.Close()
-		}
+	if hash && !ki.dir && ki.size <= maxHashBytes {
+		sum, _ = fsutil.SHA256Open(f, maxHashBytes)
 	}
 	var v *event.PE
 	if pe {
-		v, _ = readVersionInfo(path)
+		v, _ = readVersionInfo(f)
 	}
 	return sum, v
 }
@@ -332,13 +331,12 @@ func (h *hasher) work() {
 // but never cached. When the workers are saturated the event goes out without a hash
 // rather than blocking. Callers keep network paths away from it (see emit).
 func (h *hasher) submit(ev *event.Event, out platform.Emitter) {
-	f, err := os.Open(ev.Process.Executable)
+	f, ki, err := openExecutable(ev.Process.Executable)
 	if err != nil {
 		out.Emit(ev)
 		return
 	}
-	ki, err := fileKeyOf(windows.Handle(f.Fd()))
-	if err != nil || ki.dir {
+	if ki.dir {
 		f.Close()
 		out.Emit(ev)
 		return

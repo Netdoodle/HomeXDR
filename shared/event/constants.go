@@ -92,6 +92,7 @@ const (
 	ModuleUnifiedLog = "unifiedlog" // macOS unified log (`log stream`) fallback
 	ModuleFIM        = "fim"        // file integrity monitoring
 	ModuleDecoy      = "decoy"      // decoy (honeypot) files placed and watched by the agent
+	ModuleAppLog     = "applog"     // macOS unified log application messages
 	ModuleInventory  = "inventory"  // host inventory snapshots
 	ModuleLogfile    = "logfile"    // generic log file tailing
 	ModuleArtifact   = "artifact"   // artifact collection rows

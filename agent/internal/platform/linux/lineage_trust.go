@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -75,31 +76,128 @@ var maintenanceMarkers = []struct{ path, label string }{
 // an option or two, and the script ("/usr/bin/php -q /usr/local/emhttp/plugins/...").
 const maintenanceArgs = 4
 
-// maintenanceOf returns the maintenance label of a process: a root process (real UID 0)
-// running one of the marked scripts, named by a clean absolute path among its first
-// arguments, which must be a root-owned file in root-owned folders. A user running the
-// same script, a command line that only mentions the path, and a copy of the script
-// elsewhere all get nothing.
-func maintenanceOf(pid int64, uid uint32, hasCreds bool, args []string) string {
-	label, script := maintenanceScript(args)
+// program is what a process runs.
+type program struct {
+	exe, cwd string // "" when unknown
+	args     []string
+}
+
+// programOf reads a running process's program from /proc.
+func programOf(pid int64) program {
+	return program{exe: readLink(pid, "exe"), cwd: readLink(pid, "cwd"), args: readCmdline(pid)}
+}
+
+// maintenanceOf returns the maintenance label of a process and the script that earned it:
+// a root process (real UID 0) running one of the marked scripts, named by a clean absolute
+// path among its first arguments. The script and the program running it must be files only
+// root can write, in folders only root can write (rootOnly). A user running the same
+// script, a command line that only mentions the path, a copy of the script elsewhere, and
+// a script someone else could have changed all get nothing.
+func maintenanceOf(pid int64, uid uint32, hasCreds bool, p program) (label, script string) {
+	label, script = maintenanceScript(p.args)
 	if label == "" {
-		return ""
+		return "", ""
 	}
 	if !hasCreds {
 		st, err := readStatus(pid)
 		if err != nil {
-			return ""
+			return "", ""
 		}
 		uid = st.UID
 	}
-	if uid != 0 || !scriptRootOwned(script) {
-		return ""
+	if uid != 0 || !rootOnly(script) || p.exe == "" || !rootOnly(p.exe) {
+		return "", ""
 	}
-	return label
+	return label, script
 }
 
-// scriptRootOwned is safefile.RootOwned, a variable for tests.
-var scriptRootOwned = safefile.RootOwned
+// keepsMaintenance reports whether a child of a labelled process gets the label too:
+// the script that earned it is still one only root can write, and so is what the child
+// itself runs. A maintenance script may start others (a backup's own hooks, say); one a
+// user can write would otherwise run that user's commands under the label. When it cannot
+// be told what the child runs, it gets no label: that costs an alert, not a gap.
+func keepsMaintenance(script string, p program) bool {
+	if script == "" || p.exe == "" || !rootOnly(script) || !rootOnly(p.exe) {
+		return false
+	}
+	files, known := interpretedFiles(p)
+	return known && !slices.ContainsFunc(files, func(f string) bool { return !rootOnly(f) })
+}
+
+// interpreters are the programs whose scripts are checked, each with the option letters
+// that take code from the command line instead of a file.
+var interpreters = map[string]string{
+	"sh": "c", "bash": "c", "dash": "c", "ash": "c", "ksh": "c", "mksh": "c", "zsh": "c", "fish": "c",
+	"php": "rBRE", "python": "c", "perl": "eE", "ruby": "e", "node": "ep", "nodejs": "ep", "lua": "e",
+}
+
+// interpreterOf returns the interpreters entry of a program name such as "bash",
+// "python3.12" or "-sh" (a login shell).
+func interpreterOf(path string) (code string, ok bool) {
+	name := strings.TrimPrefix(filepath.Base(path), "-")
+	code, ok = interpreters[strings.TrimRight(name, "0123456789.")]
+	return code, ok
+}
+
+// takesCode reports an option that is followed by code: "-c", and in shells also "-ec".
+func takesCode(opt, code string) bool {
+	if code == "c" && strings.Contains(opt, "c") {
+		return opt != "-norc" && opt != "-rcfile" // bash's long options work with one dash
+	}
+	return strings.Contains(code, opt[1:2])
+}
+
+// interpretedFiles returns the files an interpreter runs: its script, which is the first
+// argument that names a file. A file right after an option may be the option's value
+// (--rcfile FILE) or the script (-x SCRIPT), so it is returned and the search goes on.
+// There are none for a program that is no interpreter and for code given on the command
+// line, whose text comes from the parent. known is false when an interpreter runs
+// something that is not visible here (standard input, a module, a file that is gone).
+func interpretedFiles(p program) (files []string, known bool) {
+	code, ok := interpreterOf(p.exe)
+	if !ok && len(p.args) > 0 {
+		code, ok = interpreterOf(p.args[0]) // busybox runs as its applet's name
+	}
+	if !ok {
+		return nil, true
+	}
+	option := false
+	for i, a := range p.args {
+		if i == 0 || a == "" {
+			continue
+		}
+		if a[0] == '-' {
+			if len(a) > 1 && a[1] != '-' && takesCode(a, code) {
+				return files, true
+			}
+			option = true
+			continue
+		}
+		if !filepath.IsAbs(a) {
+			if p.cwd == "" {
+				return nil, false
+			}
+			a = filepath.Join(p.cwd, a)
+		}
+		if isRegular(a) {
+			files = append(files, a)
+			if !option {
+				break
+			}
+		}
+		option = false
+	}
+	return files, len(files) > 0
+}
+
+// isRegular reports a path to a regular file, through links. A variable for tests.
+var isRegular = func(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// rootOnly is safefile.RootOnly, a variable for tests.
+var rootOnly = safefile.RootOnly
 
 // maintenanceScript finds a marked script among the leading arguments.
 func maintenanceScript(args []string) (label, path string) {
@@ -119,11 +217,14 @@ func maintenanceScript(args []string) (label, path string) {
 	return "", ""
 }
 
-// factsOf reads what lineage needs from a process. args is called only when needed.
-func factsOf(parent origin, pid int64, comm string, uid uint32, hasCreds bool, args func() []string) procFacts {
+// factsOf reads what lineage needs from a process: also whether it keeps its parent's
+// maintenance label or earns one itself.
+func factsOf(parent origin, pid int64, comm string, uid uint32, hasCreds bool, p program) procFacts {
 	f := procFacts{sshd: sshdTrusted(pid, comm, uid, hasCreds)}
-	if parent.maintenance == "" {
-		f.maintenance = maintenanceOf(pid, uid, hasCreds, args())
+	if parent.maintenance != "" && keepsMaintenance(parent.script, p) {
+		f.maintenance, f.script = parent.maintenance, parent.script
+	} else {
+		f.maintenance, f.script = maintenanceOf(pid, uid, hasCreds, p)
 	}
 	return f
 }

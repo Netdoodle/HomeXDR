@@ -23,6 +23,10 @@ var DirTrusted = func(st *unix.Stat_t) bool {
 	return st.Mode&0o020 == 0 || st.Gid == 0
 }
 
+// RootWrites is DirTrusted without the exception for the root group: owned by root and not
+// writable by any group or by others. It is a variable for the same reason.
+var RootWrites = func(st *unix.Stat_t) bool { return st.Uid == 0 && st.Mode&0o022 == 0 }
+
 // Open opens a regular file for reading, resolving the path one component at a time
 // without letting the kernel follow links. A symbolic link is followed only when the
 // directory it sits in is one only root can change (DirTrusted), and a file with more
@@ -34,7 +38,7 @@ var DirTrusted = func(st *unix.Stat_t) bool {
 // Unlike a check followed by os.Open, nothing can be swapped in between: every step
 // opens relative to the directory the previous step opened.
 func Open(path string) (*os.File, error) {
-	fd, _, err := open(path)
+	fd, _, err := open(path, DirTrusted)
 	if err != nil {
 		return nil, err
 	}
@@ -47,18 +51,26 @@ func Open(path string) (*os.File, error) {
 // and reached through links only root could have made. Programs and scripts that pass
 // are ones an unprivileged user can neither write nor imitate.
 func RootOwned(path string) bool {
-	fd, sys, err := open(path)
+	return onlyRoot(path, DirTrusted)
+}
+
+// RootOnly is RootOwned with the stricter RootWrites for the file and every directory: no
+// member of any group can write them either.
+func RootOnly(path string) bool { return onlyRoot(path, RootWrites) }
+
+func onlyRoot(path string, trusted func(*unix.Stat_t) bool) bool {
+	fd, sys, err := open(path, trusted)
 	if err != nil {
 		return false
 	}
 	defer unix.Close(fd)
 	var st unix.Stat_t
-	return sys && unix.Fstat(fd, &st) == nil && DirTrusted(&st)
+	return sys && unix.Fstat(fd, &st) == nil && trusted(&st)
 }
 
 // open is Open, returning the descriptor and whether every directory on the way was
-// DirTrusted.
-func open(path string) (int, bool, error) {
+// trusted.
+func open(path string, trusted func(*unix.Stat_t) bool) (int, bool, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return -1, false, err
@@ -79,7 +91,7 @@ func open(path string) (int, bool, error) {
 			unix.Close(fd)
 			return -1, false, &os.PathError{Op: "stat", Path: at, Err: err}
 		}
-		sys = sys && DirTrusted(&parent)
+		sys = sys && trusted(&parent)
 		last := len(rest) == 0
 		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 		if last {
