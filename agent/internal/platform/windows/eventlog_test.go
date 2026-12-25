@@ -14,6 +14,7 @@ import (
 
 	"github.com/Netdoodle/homexdr/shared/api"
 	"github.com/Netdoodle/homexdr/shared/event"
+	"golang.org/x/sys/windows"
 )
 
 func TestEventLogLogonMapping(t *testing.T) {
@@ -328,7 +329,8 @@ func TestEventLogSensorLive(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	nonce := "hx-eventlog-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	writeAppEvent(t, "HomeXDR-Test", nonce)
+	// A warning: the Application query leaves out most Information records.
+	writeAppEventType(t, "HomeXDR-Test", nonce, windows.EVENTLOG_WARNING_TYPE)
 	var got *event.Event
 	for deadline = time.Now().Add(15 * time.Second); got == nil && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		got = out.find(func(e *event.Event) bool {

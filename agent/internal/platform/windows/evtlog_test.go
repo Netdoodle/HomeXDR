@@ -268,6 +268,11 @@ func collect(t *testing.T, ch <-chan *Record, nonce, last string) []string {
 
 func writeAppEvent(t *testing.T, source, msg string) {
 	t.Helper()
+	writeAppEventType(t, source, msg, windows.EVENTLOG_INFORMATION_TYPE)
+}
+
+func writeAppEventType(t *testing.T, source, msg string, etype uint16) {
+	t.Helper()
 	src, err := windows.UTF16PtrFromString(source)
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +287,7 @@ func writeAppEvent(t *testing.T, source, msg string) {
 		t.Fatal(err)
 	}
 	strs := []*uint16{m}
-	if err := windows.ReportEvent(h, windows.EVENTLOG_INFORMATION_TYPE, 0, 1000, 0, 1, 0, &strs[0], nil); err != nil {
+	if err := windows.ReportEvent(h, etype, 0, 1000, 0, 1, 0, &strs[0], nil); err != nil {
 		t.Fatalf("ReportEvent: %v", err)
 	}
 }
