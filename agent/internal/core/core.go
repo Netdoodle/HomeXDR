@@ -360,6 +360,9 @@ func sensorKinds(plat string) []string {
 	if plat == event.PlatformWindows {
 		return []string{"process", "network", "file", "registry", "dns", "library", "auth", "eventlog"}
 	}
+	if plat == event.PlatformDarwin {
+		return []string{"process", "network", "file", "dns", "library", "auth", "applog"}
+	}
 	return []string{"process", "network", "file", "dns", "library", "auth"}
 }
 
@@ -381,6 +384,8 @@ func kindConfig(kind string, s api.SensorsConfig) (any, bool) {
 		return s.Auth, s.Auth.Enabled
 	case "eventlog":
 		return s.EventLog, s.EventLog.Enabled
+	case "applog":
+		return s.AppLog, s.AppLog.Enabled
 	}
 	return s, true
 }
@@ -428,7 +433,15 @@ func (a *Agent) applySensors(ctx context.Context, cfg api.AgentConfig) {
 	// Sysmon management (Windows) likewise runs on and off: off undoes HomeXDR's changes.
 	if sm, ok := a.plat.(platform.SysmonManager); ok {
 		on := sysmonEnabled(cfg.Sysmon, a.st.SysmonEnabled())
-		specs = append(specs, supervisor.Spec{Sensor: sm.SysmonSensor(on, a.env), Key: fingerprint(on)})
+		ev := platform.SysmonEvents{
+			Network: cfg.Sensors.Network.Enabled, File: cfg.Sensors.File.Enabled, Registry: cfg.Sensors.Registry.Enabled,
+			DNS: cfg.Sensors.DNS.Enabled, Library: cfg.Sensors.Library.Enabled,
+		}
+		key := fingerprint(struct {
+			On     bool                  `json:"on"`
+			Events platform.SysmonEvents `json:"events"`
+		}{on, ev})
+		specs = append(specs, supervisor.Spec{Sensor: sm.SysmonSensor(on, ev, a.env), Key: key})
 	}
 	if len(cfg.Logs) > 0 {
 		specs = append(specs, supervisor.Spec{Sensor: logtail.New(cfg.Logs, a.dataDir, a.log), Key: fingerprint(cfg.Logs)})

@@ -28,10 +28,13 @@ var LinkOwnerTrusted = func(owner *windows.SID) bool {
 // Open opens a regular file for reading. Every folder on the way and the file itself are
 // checked first: a junction, mount point or symbolic link (a reparse point that names
 // another path) is followed only when the system or an administrator owns it; one a
-// standard user made is refused with a *LinkError (errors.Is(err, ErrLink)). Other
-// reparse points (cloud placeholders, deduplicated files) are ordinary files here.
-// After opening, the path is checked again and must still lead to the file that was
-// opened, so a link swapped in meanwhile is caught.
+// standard user made is refused with a *LinkError (errors.Is(err, ErrLink)), also when it
+// is on the way to a followed link's target. Other reparse points (cloud placeholders,
+// deduplicated files) are ordinary files here.
+//
+// After opening, the file's real path, as the kernel gives it for the open handle, must be
+// the one the checks arrived at, so a junction swapped in between the check and the open
+// (and possibly out again) is caught.
 //
 // Hard links are not checked on Windows (only on Unix).
 func Open(path string) (*os.File, error) {
@@ -39,10 +42,11 @@ func Open(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkLinks(path, abs); err != nil {
+	resolved, err := resolveLinks(path, abs)
+	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(abs)
+	f, err := openShared(abs)
 	if err != nil {
 		return nil, err
 	}
@@ -55,29 +59,57 @@ func Open(path string) (*os.File, error) {
 		f.Close()
 		return nil, fmt.Errorf("%s: not a regular file", path)
 	}
-	if err := checkLinks(path, abs); err != nil {
+	if err := checkFinalPath(windows.Handle(f.Fd()), path, resolved); err != nil {
 		f.Close()
 		return nil, err
-	}
-	if lfi, err := os.Lstat(abs); err != nil || !os.SameFile(lfi, fi) {
-		f.Close()
-		return nil, &LinkError{Path: path, At: abs, Kind: "file replaced while opening"}
 	}
 	return f, nil
 }
 
-// checkLinks checks every component of abs below the volume root.
-func checkLinks(path, abs string) error {
-	vol := filepath.VolumeName(abs)
-	p := vol + `\`
-	for _, c := range strings.Split(strings.TrimPrefix(abs[len(vol):], `\`), `\`) {
-		if c == "" {
-			continue
+// openShared opens a file for reading and lets others write, rename and delete it
+// meanwhile.
+func openShared(abs string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(abs)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: abs, Err: err}
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: abs, Err: err}
+	}
+	return os.NewFile(uintptr(h), abs), nil
+}
+
+// resolveLinks checks every component of abs below the volume root and returns the path
+// without the links it followed.
+func resolveLinks(path, abs string) (string, error) {
+	for range maxLinkHops {
+		target, err := firstLink(path, abs)
+		if err != nil {
+			return "", err
 		}
+		if target == "" {
+			return abs, nil
+		}
+		abs = target
+	}
+	return "", &LinkError{Path: path, At: abs, Kind: "too many links"}
+}
+
+// firstLink looks for the first link in abs. It returns the path with that link replaced
+// by its target, or "" when there is none.
+func firstLink(path, abs string) (string, error) {
+	root := filepath.VolumeName(abs) + `\`
+	parts := pathParts(abs)
+	p := root
+	for i, c := range parts {
+		dir := p
 		p = filepath.Join(p, c)
 		fi, err := os.Lstat(p)
 		if err != nil {
-			return err
+			return "", err
 		}
 		d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
 		if !ok || d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
@@ -85,13 +117,120 @@ func checkLinks(path, abs string) error {
 		}
 		surrogate, owner, err := reparseInfo(p)
 		if err != nil {
-			return &LinkError{Path: path, At: p, Kind: "unreadable reparse point"}
+			return "", &LinkError{Path: path, At: p, Kind: "unreadable reparse point"}
 		}
-		if surrogate && !LinkOwnerTrusted(owner) {
-			return &LinkError{Path: path, At: p, Kind: "junction or symbolic link"}
+		if !surrogate {
+			continue
 		}
+		if !LinkOwnerTrusted(owner) {
+			return "", &LinkError{Path: path, At: p, Kind: "junction or symbolic link"}
+		}
+		target, err := os.Readlink(p)
+		if err != nil || target == "" {
+			return "", &LinkError{Path: path, At: p, Kind: "unreadable reparse point"}
+		}
+		switch {
+		case filepath.IsAbs(target):
+		case target[0] == '\\' || target[0] == '/': // from the root of the same volume
+			target = filepath.VolumeName(abs) + target
+		default:
+			target = filepath.Join(dir, target)
+		}
+		return joinPath(target, parts[i+1:]), nil
 	}
-	return nil
+	return "", nil
+}
+
+// pathParts returns the components of an absolute path below its volume root.
+func pathParts(abs string) []string {
+	return strings.FieldsFunc(abs[len(filepath.VolumeName(abs)):], func(r rune) bool { return r == '\\' || r == '/' })
+}
+
+func joinPath(p string, parts []string) string {
+	return filepath.Join(append([]string{p}, parts...)...)
+}
+
+// checkFinalPath compares the real path of an open file with resolved, the path without
+// links it was opened by. Both are compared as the kernel names them, from the volume's
+// device on, so drive letters, mapped and substituted drives and volumes without a letter
+// need no special care; letter case does not count and short (8.3) names are expanded.
+func checkFinalPath(h windows.Handle, path, resolved string) error {
+	got, err := finalPath(h)
+	if err != nil {
+		return fmt.Errorf("%s: not read: cannot confirm its real path: %w", path, err)
+	}
+	root, err := rootFinalPath(filepath.VolumeName(resolved) + `\`)
+	if err != nil {
+		return fmt.Errorf("%s: not read: cannot confirm its real path: %w", path, err)
+	}
+	want := func(p string) string { return root + `\` + strings.Join(pathParts(p), `\`) }
+	if strings.EqualFold(got, want(resolved)) || strings.EqualFold(got, want(longPath(resolved))) {
+		return nil
+	}
+	return &LinkError{Path: path, At: got, Kind: "different file opened"}
+}
+
+// rootFinalPath returns the final path of a volume root, without a trailing backslash.
+func rootFinalPath(root string) (string, error) {
+	name, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(h)
+	return finalPath(h)
+}
+
+// volumeNameNT makes GetFinalPathNameByHandle start the path with the volume's device
+// (\Device\HarddiskVolume3\...), which every volume has; 0 in the rest of the flags asks for
+// the normalized name, with short names expanded.
+const volumeNameNT = 0x2 // VOLUME_NAME_NT
+
+// finalPath returns the real path of an open file or folder, without a trailing backslash.
+func finalPath(h windows.Handle) (string, error) {
+	s, err := growString(func(buf []uint16) (uint32, error) {
+		return windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), volumeNameNT)
+	})
+	return strings.TrimRight(s, `\`), err
+}
+
+// longPath expands the short (8.3) names in p; it returns p when that fails.
+func longPath(p string) string {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return p
+	}
+	s, err := growString(func(buf []uint16) (uint32, error) {
+		return windows.GetLongPathName(name, &buf[0], uint32(len(buf)))
+	})
+	if err != nil {
+		return p
+	}
+	return s
+}
+
+// growString calls a Windows function that fills buf and returns the length, or the size
+// it needs when buf is too small.
+func growString(call func(buf []uint16) (uint32, error)) (string, error) {
+	buf := make([]uint16, windows.MAX_PATH)
+	for range 4 {
+		n, err := call(buf)
+		switch {
+		case err != nil:
+			return "", err
+		case n == 0:
+			return "", windows.ERROR_INVALID_NAME
+		case int(n) < len(buf):
+			return windows.UTF16ToString(buf[:n]), nil
+		}
+		buf = make([]uint16, n+1)
+	}
+	return "", windows.ERROR_INSUFFICIENT_BUFFER
 }
 
 // reparseInfo opens the reparse point itself and returns whether it names another path

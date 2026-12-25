@@ -1187,6 +1187,10 @@ export interface SyslogSource {
   parser: string;
   /** IANA zone the sender logs local time in; "" means the server's zone. */
   timezone: string;
+  /** Lines a decoder read, since the server started. */
+  recognised?: number;
+  /** Lines no decoder read, kept as plain syslog, since the server started. */
+  unrecognised?: number;
 }
 
 export interface SyslogParser {
@@ -1256,6 +1260,7 @@ export interface AgentConfig {
     library: { enabled: boolean };
     auth: { enabled: boolean };
     eventlog: { enabled: boolean; channels?: string[] };
+    applog?: { enabled: boolean; level?: string; subsystems?: string[]; exclude?: string[]; max_per_minute?: number };
   };
   fim: {
     enabled: boolean;

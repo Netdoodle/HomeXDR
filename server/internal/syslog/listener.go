@@ -216,12 +216,14 @@ func (l *Listener) handle(ip, raw string) {
 		}
 		st.Unparsed.Add(1)
 		st.Seen(ip, "", "")
+		st.Classify(ip, false, now)
 		l.enqueue(item{src: ip, ev: ev})
 		return
 	}
-	ev, kind := DecodeAs(m, st.Binding(ip))
+	ev, kind, recognised := DecodeFor(m, st.Binding(ip))
 	st.Parsed.Add(1)
 	st.Seen(ip, m.Hostname, kind)
+	st.Classify(ip, recognised, now)
 	l.enqueue(item{src: ip, name: m.Hostname, kind: kind, ev: ev})
 }
 

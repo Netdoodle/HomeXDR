@@ -5,7 +5,12 @@
 
   Logged: process start and exit (1, 5, unfiltered), remote threads (8), process access
   that matters (10: anything opening lsass, and other processes opened with access that
-  can write code into them), process tampering (25). Everything else stays off.
+  can write code into them), process tampering (25). For the sensors that are on for the
+  host: network connections (3), file creation, creation-time changes and deletions (11,
+  2, 26), registry changes (12, 13, 14), DNS queries (22), driver loads (6) and image
+  loads (7), each without the agent, Microsoft Defender and high-churn system paths and
+  keys. The agent keeps the block of each sensor that is on ("if") and turns the others'
+  events off ("else": an empty include matches nothing). Everything else stays off.
 -->
 <Sysmon schemaversion="{{schemaversion}}">
   <HashAlgorithms>SHA256,IMPHASH</HashAlgorithms>
@@ -68,5 +73,192 @@
     <RuleGroup name="" groupRelation="or">
       <ProcessTampering onmatch="exclude"/>
     </RuleGroup>
+    <!-- if network -->
+    <RuleGroup name="" groupRelation="or">
+      <NetworkConnect onmatch="exclude">
+        <Image condition="is">{{agent}}</Image>
+        <Image condition="begin with">{{programdata}}\Microsoft\Windows Defender\Platform\</Image>
+        <Image condition="begin with">{{programfiles}}\Windows Defender\</Image>
+        <!-- Loopback, multicast and broadcast. -->
+        <DestinationIp condition="is">127.0.0.1</DestinationIp>
+        <DestinationIp condition="is">::1</DestinationIp>
+        <DestinationIp condition="begin with">224.</DestinationIp>
+        <DestinationIp condition="begin with">239.</DestinationIp>
+        <DestinationIp condition="is">255.255.255.255</DestinationIp>
+        <DestinationIp condition="begin with">ff0</DestinationIp>
+      </NetworkConnect>
+    </RuleGroup>
+    <!-- else -->
+    <RuleGroup name="" groupRelation="or">
+      <NetworkConnect onmatch="include"/>
+    </RuleGroup>
+    <!-- end -->
+    <!-- if file -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <Image condition="is">{{agent}}</Image>
+        <Image condition="begin with">{{programdata}}\Microsoft\Windows Defender\Platform\</Image>
+        <Image condition="begin with">{{programfiles}}\Windows Defender\</Image>
+        <!-- Windows Update servicing and the search indexer. -->
+        <Image condition="is">{{windir}}\servicing\TrustedInstaller.exe</Image>
+        <Image condition="begin with">{{windir}}\WinSxS\</Image>
+        <Image condition="is">{{windir}}\System32\SearchIndexer.exe</Image>
+        <TargetFilename condition="begin with">{{windir}}\SoftwareDistribution\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\Prefetch\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\Logs\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\ServiceProfiles\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\System32\sru\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\System32\LogFiles\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\System32\wdi\</TargetFilename>
+        <TargetFilename condition="begin with">{{programdata}}\Microsoft\Windows Defender\</TargetFilename>
+        <TargetFilename condition="begin with">{{programdata}}\Microsoft\Search\</TargetFilename>
+        <TargetFilename condition="begin with">{{programdata}}\HomeXDR\</TargetFilename>
+        <!-- Browser profiles and caches, app packages, thumbnails. -->
+        <TargetFilename condition="contains">\AppData\Local\Packages\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Microsoft\Windows\INetCache\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Microsoft\Windows\Explorer\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Microsoft\Edge\User Data\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Google\Chrome\User Data\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Mozilla\Firefox\Profiles\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\ConnectedDevicesPlatform\</TargetFilename>
+        <TargetFilename condition="end with">.etl</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <FileCreateTime onmatch="exclude">
+        <Image condition="is">{{agent}}</Image>
+        <Image condition="begin with">{{programdata}}\Microsoft\Windows Defender\Platform\</Image>
+        <Image condition="is">{{windir}}\servicing\TrustedInstaller.exe</Image>
+        <Image condition="begin with">{{windir}}\WinSxS\</Image>
+        <Image condition="contains">\Microsoft\OneDrive\</Image>
+        <TargetFilename condition="contains">\AppData\Local\Packages\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Microsoft\Edge\User Data\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Google\Chrome\User Data\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Mozilla\Firefox\Profiles\</TargetFilename>
+      </FileCreateTime>
+    </RuleGroup>
+    <!-- else -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="include"/>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <FileCreateTime onmatch="include"/>
+    </RuleGroup>
+    <!-- end -->
+    <!-- if filedelete -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDeleteDetected onmatch="exclude">
+        <Image condition="is">{{agent}}</Image>
+        <Image condition="begin with">{{programdata}}\Microsoft\Windows Defender\Platform\</Image>
+        <Image condition="begin with">{{programfiles}}\Windows Defender\</Image>
+        <Image condition="is">{{windir}}\servicing\TrustedInstaller.exe</Image>
+        <Image condition="begin with">{{windir}}\WinSxS\</Image>
+        <Image condition="is">{{windir}}\System32\SearchIndexer.exe</Image>
+        <TargetFilename condition="begin with">{{windir}}\SoftwareDistribution\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\Prefetch\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\Logs\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\ServiceProfiles\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\System32\sru\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\System32\LogFiles\</TargetFilename>
+        <TargetFilename condition="begin with">{{windir}}\System32\wdi\</TargetFilename>
+        <TargetFilename condition="begin with">{{programdata}}\Microsoft\Windows Defender\</TargetFilename>
+        <TargetFilename condition="begin with">{{programdata}}\Microsoft\Search\</TargetFilename>
+        <TargetFilename condition="begin with">{{programdata}}\HomeXDR\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Packages\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Microsoft\Windows\INetCache\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Microsoft\Windows\Explorer\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Microsoft\Edge\User Data\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Google\Chrome\User Data\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Mozilla\Firefox\Profiles\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\ConnectedDevicesPlatform\</TargetFilename>
+        <TargetFilename condition="end with">.etl</TargetFilename>
+      </FileDeleteDetected>
+    </RuleGroup>
+    <!-- else -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDeleteDetected onmatch="include"/>
+    </RuleGroup>
+    <!-- end -->
+    <!-- if registry -->
+    <RuleGroup name="" groupRelation="or">
+      <RegistryEvent onmatch="exclude">
+        <Image condition="is">{{agent}}</Image>
+        <Image condition="begin with">{{programdata}}\Microsoft\Windows Defender\Platform\</Image>
+        <Image condition="begin with">{{programfiles}}\Windows Defender\</Image>
+        <Image condition="is">{{windir}}\servicing\TrustedInstaller.exe</Image>
+        <Image condition="begin with">{{windir}}\WinSxS\</Image>
+        <TargetObject condition="begin with">HKLM\SOFTWARE\Microsoft\Windows Defender\</TargetObject>
+        <TargetObject condition="begin with">HKLM\System\CurrentControlSet\Services\bam\</TargetObject>
+        <TargetObject condition="contains">\Services\Tcpip\Parameters\Interfaces\</TargetObject>
+        <TargetObject condition="contains">\Services\W32Time\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Explorer\UserAssist\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Explorer\RecentDocs\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Explorer\ComDlg32\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Explorer\FeatureUsage\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Explorer\SessionInfo\</TargetObject>
+        <TargetObject condition="contains">\Windows\Shell\Bags</TargetObject>
+        <TargetObject condition="contains">\Windows\Shell\BagMRU</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\CloudStore\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Notifications\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\PushNotifications\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Search\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\WINEVT\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\WindowsUpdate\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\DeliveryOptimization\</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+    <!-- else -->
+    <RuleGroup name="" groupRelation="or">
+      <RegistryEvent onmatch="include"/>
+    </RuleGroup>
+    <!-- end -->
+    <!-- if dns -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="exclude">
+        <Image condition="is">{{agent}}</Image>
+        <Image condition="begin with">{{programdata}}\Microsoft\Windows Defender\Platform\</Image>
+        <Image condition="begin with">{{programfiles}}\Windows Defender\</Image>
+        <QueryName condition="end with">.arpa</QueryName>
+      </DnsQuery>
+    </RuleGroup>
+    <!-- else -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="include"/>
+    </RuleGroup>
+    <!-- end -->
+    <!-- if library -->
+    <RuleGroup name="" groupRelation="or">
+      <DriverLoad onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <!-- Image loads are the noisiest Sysmon event, so only these are logged: modules
+           that are not signed, modules loaded from a Temp folder, and modules that
+           credential theft and PowerShell-without-powershell.exe tools load. -->
+      <ImageLoad onmatch="include">
+        <Signed name="unsigned" condition="is">false</Signed>
+        <ImageLoaded name="temp" condition="contains">\Temp\</ImageLoaded>
+        <ImageLoaded name="dump" condition="end with">\dbghelp.dll</ImageLoaded>
+        <ImageLoaded name="dump" condition="end with">\dbgcore.dll</ImageLoaded>
+        <ImageLoaded name="dump" condition="end with">\comsvcs.dll</ImageLoaded>
+        <ImageLoaded name="vault" condition="end with">\vaultcli.dll</ImageLoaded>
+        <ImageLoaded name="powershell" condition="end with">\System.Management.Automation.dll</ImageLoaded>
+        <ImageLoaded name="powershell" condition="end with">\System.Management.Automation.ni.dll</ImageLoaded>
+      </ImageLoad>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <ImageLoad onmatch="exclude">
+        <Image condition="is">{{agent}}</Image>
+        <Image condition="begin with">{{programdata}}\Microsoft\Windows Defender\Platform\</Image>
+        <Image condition="begin with">{{programfiles}}\Windows Defender\</Image>
+      </ImageLoad>
+    </RuleGroup>
+    <!-- else -->
+    <RuleGroup name="" groupRelation="or">
+      <DriverLoad onmatch="include"/>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <ImageLoad onmatch="include"/>
+    </RuleGroup>
+    <!-- end -->
   </EventFiltering>
 </Sysmon>

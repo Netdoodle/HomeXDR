@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
@@ -30,6 +31,30 @@ func (p *Platform) SecureInstallRoot(paths ...string) error {
 		}
 	}
 	return nil
+}
+
+// recheckMarker is an empty file in the program-data folder that says its contents were
+// not checked yet, or were refused, since the folder was locked down. The folder's own
+// permissions look right from then on, so without it a check that was cut short (the
+// service stopped, the host went down) or a refusal would be forgotten at the next start.
+const recheckMarker = "contents-not-checked"
+
+// createMarker creates recheckMarker, or leaves whatever is there under that name (never
+// opening or following it).
+func createMarker(path string) error {
+	p16, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p16, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return windows.CloseHandle(h)
 }
 
 func secureInstallRoot(root string) error {
@@ -110,14 +135,29 @@ func secureInstallRoot(root string) error {
 		}
 		info |= windows.OWNER_SECURITY_INFORMATION
 	}
+	marker := filepath.Join(root, recheckMarker)
+	if plan == rootResecure {
+		_ = createMarker(marker) // again below: users can still remove it here
+	}
 	if err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, info, owner, nil, dacl, nil); err != nil {
 		return fmt.Errorf("set ACL on %s: %w", root, err)
 	}
-	if plan == rootResecure {
+	recheck := plan == rootResecure
+	if recheck {
+		if err := createMarker(marker); err != nil {
+			return fmt.Errorf("mark %s for the check of its contents: %w", root, err)
+		}
+	} else if _, err := os.Lstat(marker); err == nil {
+		recheck = true
+	}
+	if recheck {
 		entries, truncated := walkSec(root)
 		if why := judgeRootContents(root, entries, truncated, sids); why != "" {
 			return fmt.Errorf("refusing to install: %s had permissions that let any user add files, and %s; "+
 				"the folder is locked down now, but check what is in it, delete it and run the install again", root, why)
+		}
+		if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the contents of %s are safe, but the marker for the check stays: %w", root, err)
 		}
 	}
 	return nil

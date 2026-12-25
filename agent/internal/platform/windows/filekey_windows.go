@@ -4,6 +4,8 @@ package windows
 
 import (
 	"encoding/binary"
+	"errors"
+	"os"
 	"sync"
 	"time"
 	"unsafe"
@@ -107,18 +109,93 @@ func fileUSN(h windows.Handle) int64 {
 
 // openFileKey opens a local file for its key only (no read access to the content).
 func openFileKey(path string) (keyInfo, error) {
+	h, ki, err := openNoFollow(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, windows.FILE_FLAG_BACKUP_SEMANTICS)
+	if err != nil {
+		return keyInfo{}, err
+	}
+	windows.CloseHandle(h)
+	return ki, nil
+}
+
+// openExecutable opens a program for reading and takes its cache key from the same handle,
+// so the key, a hash and a version resource read from f are all of one file. The caller
+// closes f.
+func openExecutable(path string) (*os.File, keyInfo, error) {
+	h, ki, err := openNoFollow(path, windows.GENERIC_READ, 0)
+	if err != nil {
+		return nil, keyInfo{}, err
+	}
+	return os.NewFile(uintptr(h), path), ki, nil
+}
+
+var (
+	errIsLink   = errors.New("the path is a link, not a program")
+	errReplaced = errors.New("the file was replaced while it was opened")
+)
+
+// openNoFollow opens path without following it when it is a symbolic link or junction
+// (the kernel reports programs by their real path, so a link there was put in place
+// since), and returns the key of what was opened. All sharing is allowed, so the open
+// handle does not keep anyone from writing, renaming or deleting the file.
+//
+// Other reparse points are ordinary files that a file system filter fills in (compressed
+// system files, deduplicated files, cloud placeholders). Without following, their raw
+// content would be read, so those are opened a second time the normal way and must still
+// be the same file.
+func openNoFollow(path string, access, flags uint32) (windows.Handle, keyInfo, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return keyInfo{}, err
+		return 0, keyInfo{}, err
 	}
-	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	open := func(flags uint32) (windows.Handle, keyInfo, error) {
+		h, err := windows.CreateFile(p, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+			windows.OPEN_EXISTING, flags, 0)
+		if err != nil {
+			return 0, keyInfo{}, err
+		}
+		ki, err := fileKeyOf(h)
+		if err != nil {
+			windows.CloseHandle(h)
+			return 0, keyInfo{}, err
+		}
+		return h, ki, nil
+	}
+	h, ki, err := open(flags | windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	if err != nil {
-		return keyInfo{}, err
+		return 0, keyInfo{}, err
+	}
+	reparse, link, err := reparseKind(h)
+	if err == nil && !reparse {
+		return h, ki, nil
 	}
 	defer windows.CloseHandle(h)
-	return fileKeyOf(h)
+	if err != nil {
+		return 0, keyInfo{}, err
+	}
+	if link {
+		return 0, keyInfo{}, errIsLink
+	}
+	h2, ki2, err := open(flags)
+	if err != nil {
+		return 0, keyInfo{}, err
+	}
+	if ki2.key.vol != ki.key.vol || ki2.key.id != ki.key.id {
+		windows.CloseHandle(h2)
+		return 0, keyInfo{}, errReplaced
+	}
+	return h2, ki2, nil
+}
+
+// reparseKind reports whether an open file is a reparse point, and whether it is one that
+// stands for another path (bit 29 of the tag: symbolic links, junctions, mount points).
+func reparseKind(h windows.Handle) (reparse, link bool, err error) {
+	var info struct{ FileAttributes, ReparseTag uint32 } // FILE_ATTRIBUTE_TAG_INFO
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo,
+		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return false, false, err
+	}
+	reparse = info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+	return reparse, reparse && info.ReparseTag&0x20000000 != 0, nil
 }
 
 // driveIsRemote reports whether a drive letter is mapped to a network share, cached for

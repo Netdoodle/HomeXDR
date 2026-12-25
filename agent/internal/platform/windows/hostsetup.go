@@ -140,11 +140,14 @@ func runningAsSystem() bool {
 
 // RestoreHost implements platform.HostSetup: it restores the audit configuration saved
 // by the first SetupHost, if any, turns the Task Scheduler log off again when it was off
-// before, and undoes what Sysmon management changed (sysmon.go).
+// before, and undoes what Sysmon management (sysmon.go) and the dns sensor
+// (dnsclient.go) changed.
 func (*Platform) RestoreHost() ([]string, error) {
 	out, err := restoreAudit()
 	lines, serr := restoreSysmon()
-	return append(out, lines...), errors.Join(err, serr)
+	out = append(out, lines...)
+	lines, derr := restoreDNSClientLog(dnsClientSwitch())
+	return append(out, lines...), errors.Join(err, serr, derr)
 }
 
 func restoreAudit() ([]string, error) {

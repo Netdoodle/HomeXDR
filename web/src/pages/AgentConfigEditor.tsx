@@ -212,6 +212,7 @@ export function AgentConfigEditor() {
                   <textarea id="fexcl" className="textarea code" rows={3} value={lines(c.sensors.file.exclude)} readOnly={ro} onChange={(e) => set((d) => (d.sensors.file.exclude = unlines(e.target.value)))} />
                 </div>
               </div>
+              <SensorToggle label="App log" note="macOS only" checked={c.sensors.applog?.enabled ?? false} disabled={ro} onChange={(v) => set((d) => (d.sensors.applog = { ...d.sensors.applog, enabled: v }))} />
               <SensorToggle label="Windows Event Log" note="Windows only" checked={c.sensors.eventlog.enabled} disabled={ro} onChange={(v) => set((d) => (d.sensors.eventlog.enabled = v))} />
               <div className="field" style={{ paddingLeft: 42 }}>
                 <label htmlFor="chans">Channels (one per line)</label>

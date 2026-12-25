@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Netdoodle/homexdr/agent/internal/platform"
 	"github.com/Netdoodle/homexdr/shared/api"
 )
 
@@ -353,7 +354,7 @@ func TestSysmonBinaryNotRun(t *testing.T) {
 }
 
 func TestRenderSysmonConfig(t *testing.T) {
-	b := renderSysmonConfig("4.91", `C:\WINDOWS\`, `C:\ProgramData`, `C:\Program Files`, `C:\Agents & Tools\homexdr-agent.exe`)
+	b := renderSysmonConfig("4.91", `C:\WINDOWS\`, `C:\ProgramData`, `C:\Program Files`, `C:\Agents & Tools\homexdr-agent.exe`, platform.SysmonEvents{})
 	s := string(b)
 	if strings.Contains(s, "{{") || strings.Contains(s, "\r") {
 		t.Fatalf("placeholders or CR left:\n%s", s)
@@ -372,7 +373,8 @@ func TestRenderSysmonConfig(t *testing.T) {
 	if doc.Schema != "4.91" || doc.Hashes != "SHA256,IMPHASH" {
 		t.Errorf("schema %q hashes %q", doc.Schema, doc.Hashes)
 	}
-	// Exactly the five events, each in its own group; nothing else is turned on.
+	// The five process events, each in its own group; the telemetry events are turned
+	// off explicitly (an empty include matches nothing).
 	var tags []string
 	for _, g := range doc.Groups {
 		m := regexp.MustCompile(`<(\w+) onmatch="(\w+)"`).FindAllStringSubmatch(g.Inner, -1)
@@ -381,7 +383,9 @@ func TestRenderSysmonConfig(t *testing.T) {
 		}
 	}
 	want := []string{"ProcessCreate/exclude", "ProcessTerminate/exclude", "CreateRemoteThread/exclude",
-		"ProcessAccess/include", "ProcessAccess/exclude", "ProcessTampering/exclude"}
+		"ProcessAccess/include", "ProcessAccess/exclude", "ProcessTampering/exclude",
+		"NetworkConnect/include", "FileCreate/include", "FileCreateTime/include", "FileDeleteDetected/include",
+		"RegistryEvent/include", "DnsQuery/include", "DriverLoad/include", "ImageLoad/include"}
 	if !slices.Equal(tags, want) {
 		t.Errorf("rule tags = %q, want %q", tags, want)
 	}
@@ -399,9 +403,62 @@ func TestRenderSysmonConfig(t *testing.T) {
 		t.Error("PROCESS_ALL_ACCESS must not be included for every target")
 	}
 	// Deterministic: the same values give the same hash.
-	again := renderSysmonConfig("4.91", `C:\WINDOWS\`, `C:\ProgramData`, `C:\Program Files`, `C:\Agents & Tools\homexdr-agent.exe`)
+	again := renderSysmonConfig("4.91", `C:\WINDOWS\`, `C:\ProgramData`, `C:\Program Files`, `C:\Agents & Tools\homexdr-agent.exe`, platform.SysmonEvents{})
 	if sysmonConfigHash("SHA256", b) != sysmonConfigHash("SHA256", again) {
 		t.Error("rendering is not deterministic")
+	}
+}
+
+// With every telemetry sensor on, each gets its rules; event 26 needs schema 4.60.
+func TestRenderSysmonConfigTelemetry(t *testing.T) {
+	all := platform.SysmonEvents{Network: true, File: true, Registry: true, DNS: true, Library: true}
+	tagsOf := func(b []byte) []string {
+		var doc struct {
+			Groups []struct {
+				Inner string `xml:",innerxml"`
+			} `xml:"EventFiltering>RuleGroup"`
+		}
+		if err := xml.Unmarshal(b, &doc); err != nil {
+			t.Fatalf("not XML: %v\n%s", err, b)
+		}
+		var tags []string
+		for _, g := range doc.Groups {
+			for _, x := range regexp.MustCompile(`<(\w+) onmatch="(\w+)"`).FindAllStringSubmatch(g.Inner, -1) {
+				tags = append(tags, x[1]+"/"+x[2])
+			}
+		}
+		return tags
+	}
+	b := renderSysmonConfig("4.91", `C:\WINDOWS`, `C:\ProgramData`, `C:\Program Files`, `C:\HomeXDR\homexdr-agent.exe`, all)
+	s := string(b)
+	if strings.Contains(s, "<!-- if") || strings.Contains(s, "<!-- else") || strings.Contains(s, "{{") {
+		t.Fatalf("template markers left:\n%s", s)
+	}
+	want := []string{"ProcessCreate/exclude", "ProcessTerminate/exclude", "CreateRemoteThread/exclude",
+		"ProcessAccess/include", "ProcessAccess/exclude", "ProcessTampering/exclude",
+		"NetworkConnect/exclude", "FileCreate/exclude", "FileCreateTime/exclude", "FileDeleteDetected/exclude",
+		"RegistryEvent/exclude", "DnsQuery/exclude", "DriverLoad/exclude", "ImageLoad/include", "ImageLoad/exclude"}
+	if got := tagsOf(b); !slices.Equal(got, want) {
+		t.Errorf("rule tags = %q, want %q", got, want)
+	}
+	for _, rule := range []string{
+		`<Image condition="is">C:\HomeXDR\homexdr-agent.exe</Image>`,
+		`<TargetFilename condition="begin with">C:\WINDOWS\Prefetch\</TargetFilename>`,
+		`<Signed name="unsigned" condition="is">false</Signed>`,
+	} {
+		if !strings.Contains(s, rule) {
+			t.Errorf("missing %s", rule)
+		}
+	}
+	old := tagsOf(renderSysmonConfig("4.50", `C:\WINDOWS`, `C:\ProgramData`, `C:\Program Files`, `C:\a.exe`, all))
+	if !slices.Contains(old, "FileDeleteDetected/include") || slices.Contains(old, "FileDeleteDetected/exclude") || !slices.Contains(old, "FileCreate/exclude") {
+		t.Errorf("schema 4.50 tags = %q", old)
+	}
+	// A different set of sensors is a different configuration (and hash), which the
+	// agent then applies.
+	dns := renderSysmonConfig("4.91", `C:\WINDOWS`, `C:\ProgramData`, `C:\Program Files`, `C:\HomeXDR\homexdr-agent.exe`, platform.SysmonEvents{DNS: true})
+	if sysmonConfigHash("SHA256", dns) == sysmonConfigHash("SHA256", b) || !slices.Contains(tagsOf(dns), "DnsQuery/exclude") || !slices.Contains(tagsOf(dns), "NetworkConnect/include") {
+		t.Errorf("dns-only configuration: %q", tagsOf(dns))
 	}
 }
 

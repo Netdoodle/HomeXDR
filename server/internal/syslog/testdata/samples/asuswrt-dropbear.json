@@ -1,0 +1,29 @@
+{
+  "vendor": "ASUS",
+  "product": "Asuswrt routers (Dropbear SSH)",
+  "source": "Dropbear log format; addresses replaced with documentation ranges",
+  "samples": [
+    {
+      "name": "failed SSH password",
+      "line": "<38>Dec 14 00:10:00 router dropbear[1234]: Bad password attempt for 'admin' from 198.51.100.7:51515",
+      "kind": "syslog",
+      "recognised": true,
+      "fields": {
+        "event.dataset": "syslog.dropbear",
+        "event.action": "ssh-login-failed",
+        "event.outcome": "failure",
+        "source.ip": "198.51.100.7",
+        "user.name": "admin"
+      }
+    },
+    {
+      "name": "other router lines stay plain syslog",
+      "line": "<38>Dec 14 00:10:00 router cron[99]: (root) CMD (run-parts /etc/cron.hourly)",
+      "kind": "syslog",
+      "recognised": false,
+      "fields": {
+        "event.dataset": "syslog.cron"
+      }
+    }
+  ]
+}

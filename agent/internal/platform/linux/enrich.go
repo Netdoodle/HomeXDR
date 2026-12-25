@@ -173,6 +173,19 @@ type procInfo struct {
 	ProcessAccessed bool // /proc/<pid> could be read at event time
 }
 
+// program returns the path of the process's program: /proc/<pid>/exe, or the name it was
+// started by when that could not be read.
+func (pi *procInfo) program() string {
+	exe := pi.Exe
+	if exe == "" {
+		exe = pi.Filename
+		if exe != "" && !filepath.IsAbs(exe) && pi.Cwd != "" {
+			exe = filepath.Join(pi.Cwd, exe)
+		}
+	}
+	return exe
+}
+
 // enricher turns raw process data into events, with hash and parent caches.
 type enricher struct {
 	env    platform.Env
@@ -287,13 +300,7 @@ func (en *enricher) parent(pi *procInfo) *event.Process {
 
 // execEvent builds a process start event.
 func (en *enricher) execEvent(pi *procInfo, ts time.Time) *event.Event {
-	exe := pi.Exe
-	if exe == "" {
-		exe = pi.Filename
-		if exe != "" && !filepath.IsAbs(exe) && pi.Cwd != "" {
-			exe = filepath.Join(pi.Cwd, exe)
-		}
-	}
+	exe := pi.program()
 	name := pi.Comm
 	if exe != "" {
 		name = filepath.Base(exe)

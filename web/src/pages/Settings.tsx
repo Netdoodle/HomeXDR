@@ -940,6 +940,12 @@ function IntegrationsTab() {
                           Time zone
                         </th>
                         <th className="right">Messages</th>
+                        <th
+                          className="right"
+                          title="Lines no decoder recognised since the server started. They are kept as plain syslog. A sender that used to parse and stops raises an alert."
+                        >
+                          Unrecognised
+                        </th>
                         <th>Last message</th>
                       </tr>
                     </thead>
@@ -1006,6 +1012,9 @@ function IntegrationsTab() {
                             )}
                           </td>
                           <td className="right num">{formatNumber(s.count)}</td>
+                          <td className="right num">
+                            {unrecognisedLabel(s.recognised, s.unrecognised)}
+                          </td>
                           <td>
                             <RelTime iso={s.last_seen} />
                           </td>
@@ -1309,6 +1318,17 @@ function AccountTab() {
 }
 
 // IANA zones the browser knows, with the sender's current one kept even if missing.
+// unrecognisedLabel shows how many of a sender's lines no decoder read, with the share.
+function unrecognisedLabel(
+  recognised: number | undefined,
+  unrecognised: number | undefined,
+): string {
+  const un = unrecognised ?? 0;
+  const total = un + (recognised ?? 0);
+  if (total === 0) return "–";
+  return `${formatNumber(un)} (${((un / total) * 100).toFixed(0)}%)`;
+}
+
 function zoneOptions(current: string | undefined): string[] {
   let zones: string[] = [];
   try {

@@ -39,7 +39,8 @@ func (*Platform) Paths() platform.Paths {
 func (*Platform) HostInfo(ctx context.Context) api.HostInfo { return hostInfo(ctx) }
 
 // Sensors returns the macOS sensors for the enabled kinds. DNS comes from a BPF capture
-// of port 53 (root), without process attribution. Library-load telemetry is not
+// of port 53 (root), without process attribution. App log forwards application error and
+// fault messages from the unified log. Library-load telemetry is not
 // implemented yet; the core reports it as unavailable.
 func (p *Platform) Sensors(cfg api.SensorsConfig, env platform.Env) []platform.Sensor {
 	var out []platform.Sensor
@@ -57,6 +58,9 @@ func (p *Platform) Sensors(cfg api.SensorsConfig, env platform.Env) []platform.S
 	}
 	if cfg.DNS.Enabled {
 		out = append(out, newDNSSensor(env))
+	}
+	if cfg.AppLog.Enabled {
+		out = append(out, newAppLogSensor(cfg.AppLog, env))
 	}
 	return out
 }

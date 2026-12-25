@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -132,7 +134,7 @@ func (c *Core) AgentConfig(ctx context.Context) api.AgentConfig {
 // paths were configurable has no "decoys.files": it gets the default paths plus its old
 // "extra" paths (see api.DecoyConfig.UnmarshalJSON), which also drops the Desktop decoys.
 // One saved before Sysmon management existed has no "sysmon" section: it gets the default
-// (on). Either way it is served with a version one higher than the stored one, so agents
+// (on), and likewise one without "sensors.applog". Either way it is served with a version one higher than the stored one, so agents
 // already running that config pick the change up on their next heartbeat. Saving the
 // config stores the new fields, and the version keeps rising from there.
 func ParseAgentConfig(raw []byte) api.AgentConfig {
@@ -144,7 +146,10 @@ func ParseAgentConfig(raw []byte) api.AgentConfig {
 		Decoys *struct {
 			Files json.RawMessage `json:"files"`
 		} `json:"decoys"`
-		Sysmon json.RawMessage `json:"sysmon"`
+		Sysmon  json.RawMessage `json:"sysmon"`
+		Sensors struct {
+			AppLog json.RawMessage `json:"applog"`
+		} `json:"sensors"`
 	}
 	if json.Unmarshal(raw, &probe) == nil {
 		bumped := false
@@ -157,6 +162,15 @@ func ParseAgentConfig(raw []byte) api.AgentConfig {
 		}
 		if len(probe.Sysmon) == 0 || string(probe.Sysmon) == "null" {
 			cfg.Sysmon = api.DefaultAgentConfig().Sysmon
+			bumped = true
+		}
+		if len(probe.Sensors.AppLog) == 0 || string(probe.Sensors.AppLog) == "null" {
+			cfg.Sensors.AppLog = api.DefaultAgentConfig().Sensors.AppLog
+			// A config saved before the app log also predates the Application channel
+			// in the defaults, so nobody removed it on purpose: add it.
+			if cfg.Sensors.EventLog.Enabled && !hasChannel(cfg.Sensors.EventLog.Channels, "Application") {
+				cfg.Sensors.EventLog.Channels = append(cfg.Sensors.EventLog.Channels, "Application")
+			}
 			bumped = true
 		}
 		if bumped {
@@ -191,7 +205,51 @@ func (c *Core) SetAgentConfig(ctx context.Context, cfg api.AgentConfig) (api.Age
 		return cfg, invalid("%s", err.Error())
 	}
 	cfg.Decoys.Files = files
+	if err := validateAppLog(cfg.Sensors.AppLog); err != nil {
+		return cfg, err
+	}
 	return cfg, c.State.SetKV(ctx, agentConfigKey, cfg)
+}
+
+// hasChannel reports whether an Event Log channel is in the list, ignoring case.
+func hasChannel(list []string, name string) bool {
+	for _, c := range list {
+		if strings.EqualFold(strings.TrimSpace(c), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// The bounds of the app log settings. Names are subsystems ("com.example.app") or
+// process names; the agent puts them into a log query.
+var appLogName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+const (
+	appLogMaxNames     = 64
+	appLogMaxPerMinute = 10000
+)
+
+func validateAppLog(a api.AppLogConfig) error {
+	switch a.Level {
+	case "", "fault", "error", "default":
+	default:
+		return invalid("app log level must be fault, error or default")
+	}
+	for _, list := range [][]string{a.Subsystems, a.Exclude} {
+		if len(list) > appLogMaxNames {
+			return invalid("app log: at most %d entries in a list", appLogMaxNames)
+		}
+		for _, n := range list {
+			if !appLogName.MatchString(n) {
+				return invalid("app log: %q is not a subsystem or process name (letters, digits, . _ -)", n)
+			}
+		}
+	}
+	if a.MaxPerMinute < 0 || a.MaxPerMinute > appLogMaxPerMinute {
+		return invalid("app log: max per minute must be 0 to %d", appLogMaxPerMinute)
+	}
+	return nil
 }
 
 // Audit writes an audit record, logging failures.
@@ -315,6 +373,12 @@ type SyslogSource struct {
 	Parser string `json:"parser"`
 	// Timezone is the zone an admin said the sender logs in, "" for the server's own.
 	Timezone string `json:"timezone"`
+	// Recognised and Unrecognised count lines a decoder read and lines kept as plain
+	// syslog, since the server started (see syslogdrift.go).
+	Recognised   uint64 `json:"recognised"`
+	Unrecognised uint64 `json:"unrecognised"`
+
+	drift senderDrift
 }
 
 // NewSyslogStats returns empty stats.

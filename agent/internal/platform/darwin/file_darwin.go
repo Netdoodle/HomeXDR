@@ -138,7 +138,7 @@ func (s *fileSensor) Run(ctx context.Context, out platform.Emitter) error {
 	s.set(event.ModuleESLogger, api.SensorRunning, "")
 	self := int64(os.Getpid())
 	m := newESMapper(s.env.EntityID, nil, users.name, self)
-	go s.gc(ctx)
+	go s.gc(ctx, out)
 	err := runESLogger(ctx, fileEvents, func(line []byte) {
 		if !s.mentionsRoot(line) {
 			return
@@ -154,7 +154,10 @@ func (s *fileSensor) Run(ctx context.Context, out platform.Emitter) error {
 		if c.Action == "modified" && !s.fresh(c.Path) {
 			return
 		}
-		if !s.limiter.Allow(c.Path) {
+		// The root budget counts changes by root. A record whose audit token did not
+		// decode (no PID) has RUID 0 by default, so it does not count as root.
+		tok := msg.Process.AuditToken
+		if !s.limiter.AllowBy(c.Path, func() bool { return tok.PID != 0 && tok.RUID == 0 }) {
 			return
 		}
 		ev := s.changeEvent(c, msg.msgTime())
@@ -211,7 +214,7 @@ func (s *fileSensor) changeEvent(c esFileChange, ts time.Time) *event.Event {
 	}
 }
 
-func (s *fileSensor) gc(ctx context.Context) {
+func (s *fileSensor) gc(ctx context.Context, out platform.Emitter) {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	for {
@@ -226,8 +229,11 @@ func (s *fileSensor) gc(ctx context.Context) {
 				}
 			}
 			s.dmu.Unlock()
-			if d := s.limiter.DroppedSince(time.Minute); d != nil {
-				s.env.Log.Warn("file sensor: rate limit reached, events dropped", "dropped", d)
+			// A bucket that starts dropping is reported to the server, at most once a
+			// minute per bucket, so a flood that hides changes is visible as an event.
+			for _, d := range s.limiter.Report(time.Minute) {
+				s.env.Log.Warn("file sensor: rate limit reached, events dropped", "tree", d.Bucket, "dropped", d.Dropped)
+				out.Emit(d.Event(event.ModuleESLogger))
 			}
 		}
 	}

@@ -135,8 +135,11 @@ func (h *Handler) putAgentConfig(w http.ResponseWriter, r *http.Request, u *stor
 	}
 	var cfg api.AgentConfig
 	var probe struct {
-		Decoys json.RawMessage `json:"decoys"`
-		Sysmon json.RawMessage `json:"sysmon"`
+		Decoys  json.RawMessage `json:"decoys"`
+		Sysmon  json.RawMessage `json:"sysmon"`
+		Sensors struct {
+			AppLog json.RawMessage `json:"applog"`
+		} `json:"sensors"`
 	}
 	if json.Unmarshal(raw, &cfg) != nil || json.Unmarshal(raw, &probe) != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
@@ -149,6 +152,10 @@ func (h *Handler) putAgentConfig(w http.ResponseWriter, r *http.Request, u *stor
 	if len(probe.Sysmon) == 0 || string(probe.Sysmon) == "null" {
 		// Likewise for a client that predates Sysmon management.
 		cfg.Sysmon = h.c.AgentConfig(r.Context()).Sysmon
+	}
+	if len(probe.Sensors.AppLog) == 0 || string(probe.Sensors.AppLog) == "null" {
+		// And for one that predates the app log.
+		cfg.Sensors.AppLog = h.c.AgentConfig(r.Context()).Sensors.AppLog
 	}
 	saved, err := h.c.SetAgentConfig(r.Context(), cfg)
 	if err != nil {

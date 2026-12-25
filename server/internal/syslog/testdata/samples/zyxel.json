@@ -1,0 +1,25 @@
+{
+  "vendor": "Zyxel",
+  "product": "ZLD access points and firewalls",
+  "source": "Documented ZLD log format; addresses replaced with documentation ranges",
+  "samples": [
+    {
+      "name": "security policy drop from WAN",
+      "line": "<140>Dec 14 00:10:00 fw-1 src=\"203.0.113.9:40000\" dst=\"192.0.2.1:23\" msg=\"priority:4, from WAN to ZyWALL, TCP, service others, DROP\" note=\"ACCESS BLOCK\" user=\"unknown\" devID=\"001122334455\" cat=\"Security Policy Control\"",
+      "kind": "zyxel",
+      "recognised": true,
+      "fields": {
+        "event.module": "firewall",
+        "event.dataset": "firewall.zyxel",
+        "event.action": "block",
+        "event.type": "connection,denied",
+        "source.ip": "203.0.113.9",
+        "source.port": "40000",
+        "destination.ip": "192.0.2.1",
+        "destination.port": "23",
+        "network.transport": "tcp",
+        "observer.vendor": "Zyxel"
+      }
+    }
+  ]
+}

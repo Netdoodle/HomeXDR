@@ -22,19 +22,23 @@ type fakeProc struct {
 }
 
 func (f fakeProc) facts(parent origin, pid int64, comm string, args ...string) procFacts {
-	return factsOf(parent, pid, comm, f.uid[pid], true, func() []string { return args })
+	return factsOf(parent, pid, comm, f.uid[pid], true, program{exe: "/usr/bin/" + comm, cwd: "/", args: args})
 }
 
 // stubTrust replaces the /proc-backed checks for the test: sshdTrusted answers from
-// fp.sshd, and maintenance scripts are root-owned when they start with /usr/local/emhttp.
+// fp.sshd, and only root can write what is under /usr/local/emhttp and /usr/bin. Paths with
+// an extension or under /usr/local/emhttp are files.
 func stubTrust(t *testing.T, fp fakeProc) {
 	t.Helper()
-	oldSSHD, oldRoot := sshdTrusted, scriptRootOwned
+	oldSSHD, oldRoot, oldRegular := sshdTrusted, rootOnly, isRegular
 	sshdTrusted = func(pid int64, comm string, uid uint32, hasCreds bool) bool {
 		return isSSHD(comm) && fp.sshd[pid] && hasCreds && uid == 0
 	}
-	scriptRootOwned = func(p string) bool { return strings.HasPrefix(p, "/usr/local/emhttp/") }
-	t.Cleanup(func() { sshdTrusted, scriptRootOwned = oldSSHD, oldRoot })
+	rootOnly = func(p string) bool {
+		return strings.HasPrefix(p, "/usr/local/emhttp/") || strings.HasPrefix(p, "/usr/bin/")
+	}
+	isRegular = func(p string) bool { return strings.HasPrefix(p, "/usr/local/emhttp/") || filepath.Ext(p) != "" }
+	t.Cleanup(func() { sshdTrusted, rootOnly, isRegular = oldSSHD, oldRoot, oldRegular })
 }
 
 func TestLineageSSHSession(t *testing.T) {
@@ -113,6 +117,58 @@ func TestLineageMaintenance(t *testing.T) {
 	bk := combine(origin{}, true, 20, fp.facts(origin{}, 20, "php", "php", "/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php"))
 	if bk.maintenance != "appdata-backup" {
 		t.Fatalf("backup = %+v", bk)
+	}
+}
+
+// A child keeps the label only while everything that could give a user a say in what it
+// runs is root's alone; once lost, its own children do not get it back.
+func TestLineageMaintenanceInheritance(t *testing.T) {
+	stubTrust(t, fakeProc{})
+	const script = "/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php"
+	parent := origin{maintenance: "appdata-backup", script: script}
+	run := func(exe string, args ...string) program { return program{exe: exe, cwd: "/mnt/user", args: args} }
+	cases := []struct {
+		name string
+		p    program
+		keep bool
+	}{
+		{"system program", run("/usr/bin/docker", "docker", "stop", "db"), true},
+		{"system program given a user's file", run("/usr/bin/tar", "tar", "-cf", "/mnt/user/a.tar", "/mnt/user/x.db"), true},
+		{"system program run as a shell's child, code from the parent", run("/usr/bin/bash", "sh", "-c", "docker stop db", "sh", "/mnt/user/a.tar"), true},
+		{"code in a group of options", run("/usr/bin/bash", "bash", "-ec", "true"), true},
+		{"root's script", run("/usr/bin/bash", "/bin/bash", "/usr/local/emhttp/plugins/appdata.backup/hook.sh"), true},
+		{"the script again (a fork)", run("/usr/bin/php", "/usr/bin/php", "-q", script), true},
+		{"user's program", run("/home/alice/tool", "tool"), false},
+		{"user's script", run("/usr/bin/bash", "/bin/bash", "/mnt/user/hook.sh"), false},
+		{"user's script by a relative name", run("/usr/bin/bash", "bash", "hook.sh"), false},
+		{"user's script after options", run("/usr/bin/bash", "bash", "-x", "-o", "pipefail", "/mnt/user/hook.sh"), false},
+		{"user's script after a root-owned option file", run("/usr/bin/bash", "bash", "--rcfile", "/usr/local/emhttp/rc.sh", "/mnt/user/hook.sh"), false},
+		{"user's script after -norc", run("/usr/bin/bash", "bash", "-norc", "/mnt/user/hook.sh"), false},
+		{"user's php script, option with an r", run("/usr/bin/php", "php", "-dmemory_limit=1G", "/mnt/user/hook.php"), false},
+		{"user's python script", run("/usr/bin/python3.12", "python3", "/mnt/user/hook.py"), false},
+		{"user's script in a busybox shell", run("/usr/bin/busybox", "sh", "/mnt/user/hook.sh"), false},
+		{"script on standard input", run("/usr/bin/bash", "bash", "-s"), false},
+		{"relative name, folder unknown", program{exe: "/usr/bin/bash", args: []string{"bash", "hook.sh"}}, false},
+		{"program unknown", program{args: []string{"docker"}}, false},
+	}
+	for _, c := range cases {
+		o := combine(parent, true, 30, factsOf(parent, 30, "x", 0, true, c.p))
+		if got := o.maintenance == "appdata-backup"; got != c.keep {
+			t.Errorf("%s: %+v, want kept %v", c.name, o, c.keep)
+		}
+		if c.keep && o.script != script {
+			t.Errorf("%s: script %q not passed on", c.name, o.script)
+		}
+		below := combine(o, true, 31, factsOf(o, 31, "docker", 0, true, run("/usr/bin/docker", "docker", "ps")))
+		if (below.maintenance != "") != c.keep {
+			t.Errorf("%s: its child: %+v, want labelled %v", c.name, below, c.keep)
+		}
+	}
+
+	// The script that earned the label became writable since: its children lose it.
+	rootOnly = func(p string) bool { return p != script }
+	if f := factsOf(parent, 32, "docker", 0, true, run("/usr/bin/docker", "docker", "ps")); f.maintenance != "" {
+		t.Errorf("label kept after the script became writable: %+v", f)
 	}
 }
 

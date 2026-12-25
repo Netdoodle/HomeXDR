@@ -50,6 +50,7 @@ type fileSensor struct {
 	dedupe  map[string]time.Time
 	dmu     sync.Mutex
 	procs   *lru[string, procSummary]
+	rootPID *lru[int64, rootPID]
 }
 
 func newFileSensor(cfg api.FileSensorConfig, defaults []string, env platform.Env) *fileSensor {
@@ -73,6 +74,7 @@ func newFileSensor(cfg api.FileSensorConfig, defaults []string, env platform.Env
 		sensorState: sensorState{name: "file"}, env: env, roots: clean, exclude: ex,
 		self: int64(os.Getpid()), limiter: filerate.New(fileEventsPerSec, fileBurst, "linux"),
 		dedupe: map[string]time.Time{}, procs: newLRU[string, procSummary](4096),
+		rootPID: newLRU[int64, rootPID](4096),
 	}
 }
 
@@ -143,7 +145,7 @@ func (s *fileSensor) Run(ctx context.Context, out platform.Emitter) error {
 			errs <- s.runInotify(ctx, rest, out)
 		}()
 	}
-	go s.gcDedupe(ctx)
+	go s.gcDedupe(ctx, out)
 	wg.Wait()
 	close(errs)
 	var all []error
@@ -158,7 +160,7 @@ func (s *fileSensor) Run(ctx context.Context, out platform.Emitter) error {
 	return errors.Join(all...)
 }
 
-func (s *fileSensor) gcDedupe(ctx context.Context) {
+func (s *fileSensor) gcDedupe(ctx context.Context, out platform.Emitter) {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	for {
@@ -173,11 +175,44 @@ func (s *fileSensor) gcDedupe(ctx context.Context) {
 				}
 			}
 			s.dmu.Unlock()
-			if d := s.limiter.DroppedSince(time.Minute); d != nil {
-				s.env.Log.Warn("file sensor: rate limit reached, events dropped", "dropped", d)
-			}
+			s.reportDrops(out)
 		}
 	}
+}
+
+// dropReportEvery is how often the drops of one tree are reported to the server.
+const dropReportEvery = time.Minute
+
+// reportDrops tells the server (and the log) which trees the rate limit dropped changes
+// in, since a flood may be there to hide one of them.
+func (s *fileSensor) reportDrops(out platform.Emitter) {
+	for _, d := range s.limiter.Report(dropReportEvery) {
+		s.env.Log.Warn("file sensor: rate limit reached, events dropped", "tree", d.Bucket, "dropped", d.Dropped)
+		out.Emit(d.Event(s.sensorState.Status().Impl))
+	}
+}
+
+// rootPID is whether a process was root's when it was last looked at.
+type rootPID struct {
+	root bool
+	at   time.Time
+}
+
+// byRoot reports whether process pid runs with a real UID of root. It is remembered for a
+// second, so a flood does not cost a /proc read per change. A process that is gone is not
+// root's.
+func (s *fileSensor) byRoot(pid int64) bool {
+	if pid <= 0 {
+		return false
+	}
+	now := time.Now()
+	if r, ok := s.rootPID.get(pid); ok && now.Sub(r.at) < time.Second {
+		return r.root
+	}
+	st, err := readStatus(pid)
+	r := rootPID{root: err == nil && st.UID == 0, at: now}
+	s.rootPID.put(pid, r)
+	return r.root
 }
 
 // fileChange is one observed change before it becomes an event.
@@ -205,7 +240,7 @@ func (s *fileSensor) emit(c fileChange, out platform.Emitter) {
 			return
 		}
 	}
-	if !s.limiter.Allow(c.Path) {
+	if !s.limiter.AllowBy(c.Path, func() bool { return s.byRoot(c.PID) }) {
 		return
 	}
 	out.Emit(s.changeEvent(c, now.UTC()))
